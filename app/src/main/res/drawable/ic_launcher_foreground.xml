@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L 图标前景：白底上的蓝色粗体 L（108dp 画布，落在 66dp 安全区内） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#1A73E8"
+        android:pathData="M40,30 h14 v34 h20 v14 h-34 z" />
+</vector>

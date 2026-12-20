@@ -1,0 +1,450 @@
+L for Android — third-party open-source notices
+============================================================
+
+This APK links third-party open-source components into libgojni.so (Go engine) and
+uses AndroidX / Jetpack Compose / ZXing libraries. psiphon-tunnel-core and the bundled
+mihomo OpenVPN client are GPL-3.0; the complete source of this build is distributed
+alongside it (L-android-src.zip). Full GPL-3.0 text: licenses/GPL-3.0.txt.
+
+Main components:
+  psiphon-tunnel-core  GPL-3.0      github.com/Psiphon-Labs/psiphon-tunnel-core
+  mihomo (openvpn etc) GPL-3.0      engine/third_party/mihomo (modified local copy)
+  amneziawg-go         MIT          github.com/amnezia-vpn/amneziawg-go
+  wireguard-go         MIT          golang.zx2c4.com/wireguard
+  gVisor               Apache-2.0   gvisor.dev/gvisor
+  quic-go              MIT          github.com/quic-go/quic-go
+  usque                MIT          github.com/Diniboy1123/usque
+  qpack                MIT          engine/third_party/qpack
+  tailscale netlink    BSD-3-Clause engine/third_party/tailscale-netlink
+  AndroidX / Compose   Apache-2.0   developer.android.com/jetpack
+  ZXing Android Embedded Apache-2.0 github.com/journeyapps/zxing-android-embedded
+
+Go module dependencies (module, version, detected licence file):
+
+  github.com/Diniboy1123/connect-ip-go v0.0.0-20260613064811-66cba32d7d33  [MIT]
+  github.com/Diniboy1123/usque v1.5.1-0.20260720063354-6aa03fc97d12  [MIT]
+  github.com/Psiphon-Labs/psiphon-tunnel-core v0.0.0-20261005170059-d5b23279c4d2  [GPL]
+  github.com/amnezia-vpn/amneziawg-go v0.2.20-0.20260709022233-c1e9bb3758e7  [MIT]
+  github.com/metacubex/age v0.0.0-20260603010618-28d156b4ea78  [BSD]
+  github.com/metacubex/mihomo v1.19.34  [GPL]
+  github.com/metacubex/tls v0.1.9  [BSD]
+  github.com/quic-go/quic-go v0.60.0  [MIT]
+  github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e  [unknown]
+  github.com/yosida95/uritemplate/v3 v3.0.2  [BSD]
+  go.yaml.in/yaml/v3 v3.0.5  [Apache-2.0]
+  golang.org/x/crypto v0.57.0  [BSD]
+  golang.org/x/net v0.59.0  [BSD]
+  golang.org/x/sync v0.23.0  [BSD]
+  golang.org/x/sys v0.48.0  [BSD]
+  gvisor.dev/gvisor v0.0.0-20260616165937-8e4bc62602eb  [Apache-2.0]
+  filippo.io/bigmod v0.0.1  [BSD]
+  filippo.io/edwards25519 v1.2.0  [BSD]
+  filippo.io/keygen v0.0.0-20230306160926-5201437acf8e  [ISC]
+  github.com/AndreasBriese/bbloom v0.0.0-20190825152654-46b345b51c96  [MIT]
+  github.com/Jigsaw-Code/outline-sdk v0.0.16  [Apache-2.0]
+  github.com/Psiphon-Labs/bolt v0.0.0-20260921192800-17f196515990  [MIT]
+  github.com/Psiphon-Labs/consistent v0.0.0-20240322131436-20aaa4e05737  [MIT]
+  github.com/Psiphon-Labs/covert-dtls v0.0.0-20260423180104-2d3b15cbc8be  [MIT]
+  github.com/Psiphon-Labs/goptlib v0.0.0-20200406165125-c0e32a7a3464  [see COPYING]
+  github.com/Psiphon-Labs/pion-ice/v4 v4.0.0-20260423180031-37d6e92d021f  [MIT]
+  github.com/Psiphon-Labs/pion-webrtc/v4 v4.0.0-20260423180049-7ff453f9681a  [MIT]
+  github.com/Psiphon-Labs/psiphon-tls v0.0.0-20260612202619-4944f00a8304  [BSD]
+  github.com/Psiphon-Labs/quic-go v0.0.0-20250527153145-79fe45fb83b1  [MIT]
+  github.com/Psiphon-Labs/utls v1.1.1-0.20260729134728-7a1fc711853d  [BSD]
+  github.com/RyuaNerin/go-krypto v1.3.0  [MIT]
+  github.com/Yawning/aez v0.0.0-20211027044916-e49e68abd344  [see LICENSE]
+  github.com/ajg/form v1.7.1  [BSD]
+  github.com/akutz/memconn v0.1.0  [Apache-2.0]
+  github.com/andybalholm/brotli v1.1.1  [MIT]
+  github.com/armon/go-proxyproto v0.0.0-20180202201750-5b7edb60ff5f  [MIT]
+  github.com/axiomhq/hyperloglog v0.2.6  [MIT]
+  github.com/bahlo/generic-list-go v0.2.0  [BSD]
+  github.com/bifurcation/mint v0.0.0-20180306135233-198357931e61  [MIT]
+  github.com/bits-and-blooms/bitset v1.10.0  [BSD]
+  github.com/bits-and-blooms/bloom/v3 v3.6.0  [BSD]
+  github.com/bodgit/plumbing v1.3.0  [BSD]
+  github.com/bodgit/windows v1.0.1  [BSD]
+  github.com/cespare/xxhash v1.1.0  [MIT]
+  github.com/cheekybits/genny v0.0.0-20170328200008-9127e812e1e9  [MIT]
+  github.com/coder/websocket v1.8.12  [see LICENSE.txt]
+  github.com/cognusion/go-cache-lru v0.0.0-20170419142635-f73e2280ecea  [MIT]
+  github.com/coreos/go-iptables v0.8.0  [Apache-2.0]
+  github.com/dchest/siphash v1.2.3  [see LICENSE]
+  github.com/dgraph-io/badger v1.5.4-0.20180815194500-3a87f6d9c273  [Apache-2.0]
+  github.com/dgryski/go-farm v0.0.0-20240924180020-3414d57e47da  [MIT]
+  github.com/dgryski/go-metro v0.0.0-20250106013310-edb8663e5e33  [MIT]
+  github.com/dlclark/regexp2 v1.12.0  [MIT]
+  github.com/dunglas/httpsfv v1.1.0  [BSD]
+  github.com/easytier/easytier/easytier-go v0.0.0-20261111015056-2abb1676b475  [LGPL]
+  github.com/enfein/mieru/v3 v3.39.0  [GPL]
+  github.com/ericlagergren/aegis v0.0.0-20250325060835-cd0defd64358  [BSD]
+  github.com/ericlagergren/polyval v0.0.0-20220411101811-e25bc10ba391  [BSD]
+  github.com/ericlagergren/siv v0.0.0-20220507050439-0b757b3aa5f1  [BSD]
+  github.com/ericlagergren/subtle v0.0.0-20220507045147-890d697da010  [BSD]
+  github.com/flynn/noise v1.0.1-0.20220214164934-d803f5c4b0f4  [BSD]
+  github.com/fsnotify/fsnotify v1.9.0  [BSD]
+  github.com/fxamacker/cbor/v2 v2.9.0  [MIT]
+  github.com/gaukas/godicttls v0.0.4  [BSD]
+  github.com/go-ole/go-ole v1.3.0  [MIT]
+  github.com/gobwas/httphead v0.1.0  [MIT]
+  github.com/gobwas/pool v0.2.1  [MIT]
+  github.com/gobwas/ws v1.4.0  [MIT]
+  github.com/gofrs/uuid/v5 v5.4.0  [MIT]
+  github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8  [Apache-2.0]
+  github.com/golang/protobuf v1.5.4  [BSD]
+  github.com/golang/snappy v1.0.0  [BSD]
+  github.com/google/btree v1.1.3  [Apache-2.0]
+  github.com/google/go-cmp v0.7.0  [BSD]
+  github.com/google/pprof v0.0.0-20240727154555-813a5fbdbec8  [Apache-2.0]
+  github.com/google/uuid v1.6.0  [BSD]
+  github.com/grafov/m3u8 v0.0.0-20171211212457-6ab8f28ed427  [BSD]
+  github.com/hashicorp/golang-lru/v2 v2.0.7  [MPL-2.0]
+  github.com/huin/goupnp v1.3.0  [BSD]
+  github.com/insomniacslk/dhcp v0.0.0-20250109001534-8abf58130905  [BSD]
+  github.com/josharian/native v1.1.1-0.20230202152459-5c7d0dd6ab86  [unknown]
+  github.com/jsimonetti/rtnetlink v1.4.0  [MIT]
+  github.com/kamstrup/intmap v0.5.2  [BSD]
+  github.com/klauspost/compress v1.18.0  [Apache-2.0]
+  github.com/klauspost/cpuid/v2 v2.2.9  [MIT]
+  github.com/klauspost/reedsolomon v1.12.3  [MIT]
+  github.com/libp2p/go-reuseport v0.4.0  [see LICENSE]
+  github.com/marusama/semaphore v0.0.0-20171214154724-565ffd8e868a  [MIT]
+  github.com/mattn/go-sqlite3 v1.14.50  [MIT]
+  github.com/mdlayher/netlink v1.7.2  [MIT]
+  github.com/mdlayher/socket v0.5.1  [MIT]
+  github.com/metacubex/amneziawg-go v0.0.0-20260908071407-0c1c6f40ecd7  [MIT]
+  github.com/metacubex/ascon v0.1.0  [BSD]
+  github.com/metacubex/bart v0.29.0  [MIT]
+  github.com/metacubex/bbolt v0.0.0-20260706163408-d4ec34ad7c48  [MIT]
+  github.com/metacubex/blake3 v0.1.0  [MIT]
+  github.com/metacubex/chacha v0.1.5  [unknown]
+  github.com/metacubex/chi v0.1.1  [MIT]
+  github.com/metacubex/connect-ip-go v0.0.0-20260727083417-67ccdb0cf771  [MIT]
+  github.com/metacubex/cpu v0.1.2  [BSD]
+  github.com/metacubex/edwards25519 v1.2.0  [BSD]
+  github.com/metacubex/fswatch v0.1.1  [see LICENSE]
+  github.com/metacubex/gopacket v1.1.20-0.20230608035415-7e2f98a3e759  [BSD]
+  github.com/metacubex/gvisor v0.0.0-20260922041103-e2cbcd6e7400  [Apache-2.0]
+  github.com/metacubex/hkdf v0.1.0  [BSD]
+  github.com/metacubex/hpke v0.1.0  [BSD]
+  github.com/metacubex/http v0.1.8  [BSD]
+  github.com/metacubex/jls-quic-go v0.0.0-20260727080412-732f2fc9a34d  [MIT]
+  github.com/metacubex/jls-tls v0.0.0-20260723084315-67adc0e2f796  [BSD]
+  github.com/metacubex/jsonv2 v0.0.0-20260721082349-16b4998c8f89  [BSD]
+  github.com/metacubex/kcp-go v0.0.0-20260105040817-550693377604  [MIT]
+  github.com/metacubex/mhurl v0.1.0  [BSD]
+  github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9  [MPL-2.0]
+  github.com/metacubex/mlkem v0.1.0  [BSD]
+  github.com/metacubex/nftables v0.0.0-20260426003805-208c2c1ba2cb  [Apache-2.0]
+  github.com/metacubex/qpack v0.6.0  [MIT]
+  github.com/metacubex/quic-go v0.61.1-0.20260727080200-2548683b76f4  [MIT]
+  github.com/metacubex/randv2 v0.2.0  [GPL]
+  github.com/metacubex/restls-client-go v0.1.9  [BSD]
+  github.com/metacubex/sevenzip v1.6.4  [BSD]
+  github.com/metacubex/sing v0.5.9  [see LICENSE]
+  github.com/metacubex/sing-mux v0.3.12  [see LICENSE]
+  github.com/metacubex/sing-quic v0.0.0-20260904234848-1c242664697a  [see LICENSE]
+  github.com/metacubex/sing-shadowsocks v0.2.13  [see LICENSE]
+  github.com/metacubex/sing-shadowsocks2 v0.2.8  [see LICENSE]
+  github.com/metacubex/sing-tun v0.4.29  [see LICENSE]
+  github.com/metacubex/sing-vmess v0.2.5  [see LICENSE]
+  github.com/metacubex/sing-wireguard v0.0.0-20261002050126-e5fa1a607406  [GPL]
+  github.com/metacubex/smux v0.0.0-20260105030934-d0c8756d3141  [MIT]
+  github.com/metacubex/ssh v0.1.0  [BSD]
+  github.com/metacubex/tailscale v0.0.0-20260821153257-ff0ecd818181  [BSD]
+  github.com/metacubex/tailscale-wireguard-go v0.0.0-20260725073821-e61ab99cede2  [MIT]
+  github.com/metacubex/tfo-go v0.0.0-20261026151606-08d83ec08c84  [MIT]
+  github.com/metacubex/utls v1.9.0-alpha.1  [BSD]
+  github.com/metacubex/wazero v0.0.0-20260628025728-9ae6bdcf2a7d  [Apache-2.0]
+  github.com/metacubex/wireguard-go v0.0.0-20250820062549-a6cecdd7f57f  [MIT]
+  github.com/metacubex/yamux v0.0.0-20250918083631-dd5f17c0be49  [MPL-2.0]
+  github.com/metacubex/zerotier-go v0.0.0-20260813124750-13fa6f45da5f  [MPL-2.0]
+  github.com/miekg/dns v1.1.63  [BSD]
+  github.com/mitchellh/go-ps v1.0.0  [MIT]
+  github.com/mroth/weightedrand v1.0.0  [MIT]
+  github.com/mroth/weightedrand/v2 v2.1.0  [MIT]
+  github.com/oasisprotocol/deoxysii v0.0.0-20220228165953-2091330c22b7  [MIT]
+  github.com/openacid/low v0.1.21  [MIT]
+  github.com/oschwald/maxminddb-golang v1.12.0  [ISC]
+  github.com/patrickmn/go-cache v2.1.0+incompatible  [MIT]
+  github.com/pelletier/go-toml v1.9.5  [Apache-2.0]
+  github.com/pierrec/lz4/v4 v4.1.27  [BSD]
+  github.com/pion/datachannel v1.6.0  [MIT]
+  github.com/pion/dtls/v2 v2.2.7  [MIT]
+  github.com/pion/dtls/v3 v3.1.5  [MIT]
+  github.com/pion/interceptor v0.1.44  [MIT]
+  github.com/pion/logging v0.2.4  [MIT]
+  github.com/pion/mdns/v2 v2.1.0  [MIT]
+  github.com/pion/randutil v0.1.0  [MIT]
+  github.com/pion/rtcp v1.2.16  [MIT]
+  github.com/pion/rtp v1.10.1  [MIT]
+  github.com/pion/sctp v1.9.2  [MIT]
+  github.com/pion/sdp/v3 v3.0.18  [MIT]
+  github.com/pion/srtp/v3 v3.0.10  [MIT]
+  github.com/pion/stun v0.6.1  [MIT]
+  github.com/pion/stun/v3 v3.1.6  [MIT]
+  github.com/pion/transport/v2 v2.2.3  [MIT]
+  github.com/pion/transport/v4 v4.0.2  [MIT]
+  github.com/pion/turn/v4 v4.1.4  [MIT]
+  github.com/pires/go-proxyproto v0.11.0  [Apache-2.0]
+  github.com/pkg/errors v0.9.1  [BSD]
+  github.com/quic-go/qpack v0.6.0  [MIT]
+  github.com/refraction-networking/conjure v0.7.11-0.20240130155008-c8df96195ab2  [Apache-2.0]
+  github.com/refraction-networking/ed25519 v0.1.2  [BSD]
+  github.com/refraction-networking/gotapdance v1.7.10  [Apache-2.0]
+  github.com/refraction-networking/obfs4 v0.1.2  [BSD]
+  github.com/refraction-networking/utls v1.3.3  [BSD]
+  github.com/safchain/ethtool v0.3.0  [Apache-2.0]
+  github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a  [Apache-2.0]
+  github.com/samber/lo v1.53.0  [MIT]
+  github.com/sergeyfrolov/bsbuffer v0.0.0-20180903213811-94e85abb8507  [LGPL]
+  github.com/shadowsocks/go-shadowsocks2 v0.1.5  [Apache-2.0]
+  github.com/sina-ghaderi/poly1305 v0.0.0-20220724002748-c5926b03988b  [GPL]
+  github.com/sina-ghaderi/rabaead v0.0.0-20220730151906-ab6e06b96e8c  [GPL]
+  github.com/sina-ghaderi/rabbitio v0.0.0-20220730151941-9ce26f4f872e  [Apache-2.0]
+  github.com/sirupsen/logrus v1.9.4  [MIT]
+  github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8  [BSD]
+  github.com/stangelandcl/ppmd v0.1.1  [MIT]
+  github.com/syndtr/gocapability v0.0.0-20170704070218-db04d3cc01c8  [BSD]
+  github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d  [MIT]
+  github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55  [MIT]
+  github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a  [BSD]
+  github.com/tailscale/netlink v1.1.1-0.20211101221916-cabfb018fe85  [unknown]
+  github.com/tailscale/peercred v0.0.0-20250107143737-35a0c7bd7edc  [BSD]
+  github.com/txthinking/runnergroup v0.0.0-20250224021307-5864ffeb65ae  [MIT]
+  github.com/txthinking/socks5 v0.0.0-20260601051520-339b044ab0eb  [MIT]
+  github.com/u-root/uio v0.0.0-20230305220412-3e8cd9d6bf63  [BSD]
+  github.com/ulikunitz/xz v0.5.15  [BSD]
+  github.com/vishvananda/netlink v1.3.1  [Apache-2.0]
+  github.com/vishvananda/netns v0.0.5  [Apache-2.0]
+  github.com/vmihailenco/msgpack/v5 v5.4.1  [BSD]
+  github.com/vmihailenco/tagparser/v2 v2.0.0  [BSD]
+  github.com/wlynxg/anet v0.0.5  [BSD]
+  github.com/x448/float16 v0.8.4  [MIT]
+  github.com/zeebo/blake3 v0.2.4  [see LICENSE]
+  gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7  [MIT]
+  gitlab.com/yawning/bsaes.git v0.0.0-20190805113838-0a714cd429ec  [MIT]
+  gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/goptlib v1.5.0  [see COPYING]
+  go4.org/mem v0.0.0-20240501181205-ae6ca9944745  [Apache-2.0]
+  go4.org/netipx v0.0.0-20260823151212-3075585bcbeb  [BSD]
+  golang.org/x/exp v0.0.0-20260611194520-c48552f49976  [BSD]
+  golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e  [BSD]
+  golang.org/x/mod v0.41.0  [BSD]
+  golang.org/x/term v0.46.0  [BSD]
+  golang.org/x/text v0.42.0  [BSD]
+  golang.org/x/time v0.15.0  [BSD]
+  golang.org/x/tools v0.50.0  [BSD]
+  golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2  [MIT]
+  golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446  [MIT]
+  golang.zx2c4.com/wireguard/windows v0.5.3  [MIT]
+  google.golang.org/protobuf v1.36.11  [BSD]
+  tailscale.com v1.58.2  [BSD]
+
+------------------------------------------------------------
+engine/third_party/qpack/LICENSE.md
+------------------------------------------------------------
+Copyright 2019 Marten Seemann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+------------------------------------------------------------
+engine/third_party/tailscale-netlink/LICENSE
+------------------------------------------------------------
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   Copyright 2014 Vishvananda Ishaya.
+   Copyright 2014 Docker, Inc.
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+

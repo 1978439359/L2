@@ -151,21 +151,22 @@ func setVPNGateQualityFlag(id, flag string, value bool) error {
 }
 
 type vpnGateQualityStats struct {
-	Samples        int     `json:"samples"`
-	SuccessRate    float64 `json:"success_rate,omitempty"`
-	Stability      float64 `json:"stability,omitempty"` // 0..100, based on latency dispersion
-	LatencyMS      int64   `json:"measured_latency_ms,omitempty"`
-	DownloadBps    int64   `json:"measured_download_bps,omitempty"`
-	OnlineLoadPct  float64 `json:"official_online_load_pct,omitempty"`
-	Score          float64 `json:"score,omitempty"`
-	ScoreKnown     bool    `json:"score_known"`
-	SuccessKnown   bool    `json:"success_known"`
-	StabilityKnown bool    `json:"stability_known"`
-	ICMPAttempts   int     `json:"icmp_attempts,omitempty"`
-	ICMPReplies    int     `json:"icmp_replies,omitempty"`
-	ICMPLossPct    float64 `json:"icmp_loss_pct,omitempty"`
-	ICMPLatencyMS  int64   `json:"icmp_latency_ms,omitempty"`
-	ICMPKnown      bool    `json:"icmp_known"`
+	Samples         int     `json:"samples"`
+	SuccessRate     float64 `json:"success_rate,omitempty"`
+	Stability       float64 `json:"stability,omitempty"` // 0..100, based on latency dispersion
+	LatencyMS       int64   `json:"measured_latency_ms,omitempty"`
+	DownloadBps     int64   `json:"measured_download_bps,omitempty"`
+	OnlineLoadPct   float64 `json:"official_online_load_pct,omitempty"`
+	OnlineLoadKnown bool    `json:"official_online_load_known"`
+	Score           float64 `json:"score,omitempty"`
+	ScoreKnown      bool    `json:"score_known"`
+	SuccessKnown    bool    `json:"success_known"`
+	StabilityKnown  bool    `json:"stability_known"`
+	ICMPAttempts    int     `json:"icmp_attempts,omitempty"`
+	ICMPReplies     int     `json:"icmp_replies,omitempty"`
+	ICMPLossPct     float64 `json:"icmp_loss_pct,omitempty"`
+	ICMPLatencyMS   int64   `json:"icmp_latency_ms,omitempty"`
+	ICMPKnown       bool    `json:"icmp_known"`
 }
 
 func calculateVPNGateQuality(samples []vpnGateQualitySample, node ...vpnGateNode) vpnGateQualityStats {
@@ -249,6 +250,7 @@ func calculateVPNGateQualityWithScoreScale(samples []vpnGateQualitySample, node 
 		load, loadKnown := vpnGateOnlineLoad(n)
 		if n.Score > 0 && officialScoreMax > 0 && loadKnown {
 			s.OnlineLoadPct = load
+			s.OnlineLoadKnown = true
 			speed := clampQuality(float64(s.DownloadBps)/(20*1024*1024)*100, 0, 100)
 			latency := clampQuality(100-float64(s.LatencyMS)/10, 0, 100)
 			loadScore := 100 - clampQuality(load, 0, 100)
@@ -260,12 +262,10 @@ func calculateVPNGateQualityWithScoreScale(samples []vpnGateQualitySample, node 
 	return s
 }
 
-// vpnGateOnlineLoad is active sessions divided by the official total-user count.
+// VPN Gate TotalUsers is a historical cumulative user count, not simultaneous
+// node capacity. It cannot be used to infer an online-load percentage.
 func vpnGateOnlineLoad(n vpnGateNode) (float64, bool) {
-	if n.TotalUsers <= 0 || n.Sessions < 0 {
-		return 0, false
-	}
-	return float64(n.Sessions) * 100 / float64(n.TotalUsers), true
+	return 0, false
 }
 
 func sqrtFloat(v float64) float64 {
@@ -424,6 +424,7 @@ func buildVPNGateQualityRows(nodes []vpnGateNode, history map[string]vpnGateQual
 		s := calculateVPNGateQualityWithScoreScale(e.Samples, []vpnGateNode{n}, maxOfficialScore)
 		if load, ok := vpnGateOnlineLoad(n); ok {
 			s.OnlineLoadPct = load
+			s.OnlineLoadKnown = true
 		}
 		if f.ExcludeBlacklisted && e.Blacklisted {
 			continue
@@ -476,6 +477,20 @@ func normalizedIPStatus(n vpnGateNode) string {
 		return "unknown"
 	}
 }
+
+func vpnGateLatency(r vpnGateQualityRow) (int64, string, bool) {
+	if r.Stats.ICMPLatencyMS > 0 {
+		return r.Stats.ICMPLatencyMS, "本地 ICMP", true
+	}
+	if r.Stats.LatencyMS > 0 {
+		return r.Stats.LatencyMS, "本地 OpenVPN", true
+	}
+	if r.Node.PingMS > 0 {
+		return int64(r.Node.PingMS), "VPN Gate 官方 Ping", true
+	}
+	return 0, "", false
+}
+
 func vpnGateIPType(n vpnGateNode) string {
 	if n.ProxyFlag {
 		return "proxy-flagged"
@@ -514,16 +529,8 @@ func rankVPNGateQuality(rows []vpnGateQualityRow, metric vpnGateQualityMetric) [
 		case qualityByOfficialScore:
 			return float64(r.Node.Score), r.Node.Score > 0
 		case qualityByLatency:
-			if s.ICMPLatencyMS > 0 {
-				return float64(s.ICMPLatencyMS), true
-			}
-			if s.LatencyMS > 0 {
-				return float64(s.LatencyMS), true
-			}
-			if r.Node.PingMS > 0 {
-				return float64(r.Node.PingMS), true
-			}
-			return 0, false
+			latency, _, known := vpnGateLatency(r)
+			return float64(latency), known
 		case qualityBySessions:
 			return float64(r.Node.Sessions), r.Node.Sessions >= 0
 		case qualityByOnlineLoad:
@@ -573,7 +580,7 @@ func topVPNGateQuality(nodes []vpnGateNode, history map[string]vpnGateQualityEnt
 		case qualityByOfficialScore:
 			valid = r.Node.Score > 0
 		case qualityByLatency:
-			valid = s.ICMPLatencyMS > 0 || s.LatencyMS > 0 || r.Node.PingMS > 0
+			_, _, valid = vpnGateLatency(r)
 		case qualityBySessions:
 			valid = r.Node.Sessions >= 0
 		case qualityByOnlineLoad:
@@ -611,7 +618,7 @@ func exportVPNGateQuality(rows []vpnGateQualityRow, format string) ([]byte, erro
 		_ = w.Write([]string{"rank", "id", "country", "country_code", "ip", "port", "type", "official_speed_bps", "official_ping_ms", "official_sessions", "official_uptime_seconds", "official_total_users", "official_online_load_pct", "official_score", "ip_type", "ip_status", "measured_samples", "measured_success_rate_pct", "measured_stability_pct", "measured_latency_ms", "measured_download_bps", "icmp_attempts", "icmp_replies", "icmp_echo_unanswered_pct", "icmp_latency_ms", "icmp_status", "icmp_note", "composite_score", "score_status", "favorite", "blacklisted", "source", "ip_quality_status", "ip_source_evidence"})
 		for _, r := range rows {
 			s := r.Stats
-			score, status := "", "insufficient samples"
+			score, status := "", "insufficient data: online load unknown"
 			if s.ScoreKnown {
 				score = fmt.Sprintf("%.1f", s.Score)
 				status = "measured"
@@ -631,7 +638,11 @@ func exportVPNGateQuality(rows []vpnGateQualityRow, format string) ([]byte, erro
 			if s.ICMPKnown {
 				icmpStatus = "measured"
 			}
-			_ = w.Write([]string{fmt.Sprint(r.Rank), r.Node.id(), r.Node.CountryLong, r.Node.CountryShort, r.Node.IP, fmt.Sprint(r.Node.Port), r.Node.transport(), fmt.Sprint(r.Node.Speed), fmt.Sprint(r.Node.PingMS), fmt.Sprint(r.Node.Sessions), fmt.Sprint(r.Node.UptimeSeconds), fmt.Sprint(r.Node.TotalUsers), fmt.Sprintf("%.2f", s.OnlineLoadPct), fmt.Sprint(r.Node.Score), vpnGateIPType(r.Node), normalizedIPStatus(r.Node), fmt.Sprint(s.Samples), sr, st, fmt.Sprint(s.LatencyMS), fmt.Sprint(s.DownloadBps), fmt.Sprint(s.ICMPAttempts), fmt.Sprint(s.ICMPReplies), icmpLoss, fmt.Sprint(s.ICMPLatencyMS), icmpStatus, icmpNote, score, status, fmt.Sprint(r.Favorite), fmt.Sprint(r.Blacklisted), r.Source, r.Node.IPQualityStatus, r.Node.IPSourceEvidence})
+			load := "unknown"
+			if s.OnlineLoadKnown {
+				load = fmt.Sprintf("%.2f", s.OnlineLoadPct)
+			}
+			_ = w.Write([]string{fmt.Sprint(r.Rank), r.Node.id(), r.Node.CountryLong, r.Node.CountryShort, r.Node.IP, fmt.Sprint(r.Node.Port), r.Node.transport(), fmt.Sprint(r.Node.Speed), fmt.Sprint(r.Node.PingMS), fmt.Sprint(r.Node.Sessions), fmt.Sprint(r.Node.UptimeSeconds), fmt.Sprint(r.Node.TotalUsers), load, fmt.Sprint(r.Node.Score), vpnGateIPType(r.Node), normalizedIPStatus(r.Node), fmt.Sprint(s.Samples), sr, st, fmt.Sprint(s.LatencyMS), fmt.Sprint(s.DownloadBps), fmt.Sprint(s.ICMPAttempts), fmt.Sprint(s.ICMPReplies), icmpLoss, fmt.Sprint(s.ICMPLatencyMS), icmpStatus, icmpNote, score, status, fmt.Sprint(r.Favorite), fmt.Sprint(r.Blacklisted), r.Source, r.Node.IPQualityStatus, r.Node.IPSourceEvidence})
 		}
 		w.Flush()
 		return []byte("\xef\xbb\xbf" + b.String()), w.Error()
@@ -639,15 +650,19 @@ func exportVPNGateQuality(rows []vpnGateQualityRow, format string) ([]byte, erro
 		var b strings.Builder
 		for i, r := range rows {
 			s := r.Stats
-			score := "unknown（样本不足）"
+			score := "unknown（数据不足：在线负载10%不可得）"
 			if s.ScoreKnown {
 				score = fmt.Sprintf("%.1f/100", s.Score)
+			}
+			load := "unknown"
+			if s.OnlineLoadKnown {
+				load = fmt.Sprintf("%.2f%%", s.OnlineLoadPct)
 			}
 			icmp := "unknown"
 			if s.ICMPKnown {
 				icmp = fmt.Sprintf("Echo 未响应 %.1f%% (%d/%d replies；可能含过滤)", s.ICMPLossPct, s.ICMPReplies, s.ICMPAttempts)
 			}
-			fmt.Fprintf(&b, "%d. rank %d · %s %s %s:%d %s | 官方速度 %d bps / 官方 Ping %d ms / 本地 ICMP Echo 未响应比例 %s / ICMP 延迟 %d ms | 在线 %d / 官方 Score %d / uptime %d 秒 / total users %d | IP 类型 %s (%s) | 本地样本 %d，成功率 %s，稳定性 %s，综合分 %s | 来源：%s | IP 双源状态：%s | 证据：%s\n", i+1, r.Rank, r.Node.CountryLong, r.Node.CountryShort, r.Node.IP, r.Node.Port, r.Node.transport(), r.Node.Speed, r.Node.PingMS, icmp, s.ICMPLatencyMS, r.Node.Sessions, r.Node.Score, r.Node.UptimeSeconds, r.Node.TotalUsers, vpnGateIPType(r.Node), normalizedIPStatus(r.Node), s.Samples, unknownPct(s.SuccessRate, s.SuccessKnown), unknownPct(s.Stability, s.StabilityKnown), score, r.Source, r.Node.IPQualityStatus, r.Node.IPSourceEvidence)
+			fmt.Fprintf(&b, "%d. rank %d · %s %s %s:%d %s | 官方速度 %d bps / 官方 Ping %d ms / 本地 ICMP Echo 未响应比例 %s / ICMP 延迟 %d ms | 在线负载 %s / 在线人数 %d / 官方 Score %d / uptime %d 秒 / total users %d | IP 类型 %s (%s) | 本地样本 %d，成功率 %s，稳定性 %s | 综合分 %s | 来源：%s | IP 双源状态：%s | 证据：%s\n", i+1, r.Rank, r.Node.CountryLong, r.Node.CountryShort, r.Node.IP, r.Node.Port, r.Node.transport(), r.Node.Speed, r.Node.PingMS, icmp, s.ICMPLatencyMS, load, r.Node.Sessions, r.Node.Score, r.Node.UptimeSeconds, r.Node.TotalUsers, vpnGateIPType(r.Node), normalizedIPStatus(r.Node), s.Samples, unknownPct(s.SuccessRate, s.SuccessKnown), unknownPct(s.Stability, s.StabilityKnown), score, r.Source, r.Node.IPQualityStatus, r.Node.IPSourceEvidence)
 		}
 		return []byte(b.String()), nil
 	default:
@@ -670,11 +685,11 @@ func vpnGateQualitySummary(nodes []vpnGateNode, history map[string]vpnGateQualit
 		{qualityByOfficialUptime, "VPN Gate 官方在线时长最长 TOP（秒）"},
 		{qualityByOfficialScore, "VPN Gate 官方 Score TOP（原始分）"},
 		{qualityBySessions, "VPN Gate 官方在线人数最少 TOP（人）"},
-		{qualityByLatency, "Ping/延迟最低 TOP（优先本地 ICMP Echo；其次本地 OpenVPN 握手，再用官方 Ping，ms）"},
+		{qualityByLatency, "Ping/延迟最低 TOP（优先本地 ICMP Echo；其次本地 OpenVPN 握手；最后 VPN Gate 官方 Ping，ms）"},
 		{qualityBySuccess, "本地实测连接成功率 TOP（%）"},
 		{qualityByStability, "本地实测稳定性 TOP（%：延迟离散度反向指标）"},
-		{qualityByOnlineLoad, "VPN Gate 官方在线负载最低 TOP（在线人数/总用户，%）"},
-		{qualityByComposite, "综合质量 TOP（/100；成功25% + 实测延迟20% + 实测下载20% + 稳定性20% + 在线负载10% + 官方 Score 相对池内最高值归一化后5%）"},
+		{qualityByOnlineLoad, "VPN Gate 在线负载最低 TOP（unknown：官方 TotalUsers 为历史累计数，非同时在线容量）"},
+		{qualityByComposite, "综合质量 TOP（/100；成功25% + 实测延迟20% + 实测下载20% + 稳定性20% + 在线负载10% + 官方 Score 相对池内最高值归一化后5%；在线负载不可得时综合分数据不足）"},
 	}
 	var b strings.Builder
 	scope := "全球"
@@ -686,6 +701,40 @@ func vpnGateQualitySummary(nodes []vpnGateNode, history map[string]vpnGateQualit
 		fmt.Fprintf(&b, "\n%s\n", m.title)
 		rows := topVPNGateQuality(nodes, history, country, m.key, 10)
 		if len(rows) == 0 {
+			if m.key == qualityByOnlineLoad {
+				b.WriteString("  unknown；TotalUsers 是 VPN Gate 历史累计总用户数，不代表节点同时在线容量，因此不生成在线负载排名。\n")
+				continue
+			}
+			if m.key == qualityByComposite {
+				candidates := buildVPNGateQualityRows(nodes, history, vpnGateQualityFilter{Country: country, ExcludeBlacklisted: true})
+				withSamples := candidates[:0]
+				for _, candidate := range candidates {
+					if candidate.Stats.Samples > 0 {
+						withSamples = append(withSamples, candidate)
+					}
+				}
+				sort.Slice(withSamples, func(i, j int) bool { return withSamples[i].Node.id() < withSamples[j].Node.id() })
+				if len(withSamples) > 10 {
+					withSamples = withSamples[:10]
+				}
+				if len(withSamples) == 0 {
+					b.WriteString("  综合分数据不足（在线负载10%不可得）；暂无本地实测样本可展示。\n")
+					continue
+				}
+				for _, candidate := range withSamples {
+					s := candidate.Stats
+					latency := "unknown"
+					if s.LatencyMS > 0 {
+						latency = fmt.Sprintf("%d ms", s.LatencyMS)
+					}
+					download := "unknown"
+					if s.DownloadBps > 0 {
+						download = fmt.Sprintf("%d B/s", s.DownloadBps)
+					}
+					fmt.Fprintf(&b, "  数据不足（未排名）· %s %s %s:%d %s · 综合分 unknown（在线负载10%%不可得）· 本地样本 %d · 成功率 %s · 稳定性 %s · 实测 OpenVPN 延迟 %s · 实测下载 %s\n", candidate.Node.CountryLong, candidate.Node.CountryShort, candidate.Node.IP, candidate.Node.Port, candidate.Node.transport(), s.Samples, unknownPct(s.SuccessRate, s.SuccessKnown), unknownPct(s.Stability, s.StabilityKnown), latency, download)
+				}
+				continue
+			}
 			b.WriteString("  暂无可排名数据\n")
 			continue
 		}
@@ -702,23 +751,19 @@ func vpnGateQualitySummary(nodes []vpnGateNode, history map[string]vpnGateQualit
 			case qualityBySessions:
 				v = fmt.Sprintf("%d 人（VPN Gate 官方）", r.Node.Sessions)
 			case qualityByLatency:
-				if s.LatencyMS > 0 {
-					v = fmt.Sprintf("%d ms（本地实测）", s.LatencyMS)
-				} else {
-					v = fmt.Sprintf("%d ms（VPN Gate 官方 Ping）", r.Node.PingMS)
-				}
+				latency, source, _ := vpnGateLatency(r)
+				v = fmt.Sprintf("%d ms（%s）", latency, source)
 			case qualityBySuccess:
 				v = unknownPct(s.SuccessRate, s.SuccessKnown)
 			case qualityByStability:
 				v = unknownPct(s.Stability, s.StabilityKnown)
 			case qualityByOnlineLoad:
-				load, _ := vpnGateOnlineLoad(r.Node)
-				v = fmt.Sprintf("%.2f%%（%d/%d 官方在线人数/总用户）", load, r.Node.Sessions, r.Node.TotalUsers)
+				v = "unknown（无法据官方 TotalUsers 推断在线负载）"
 			case qualityByComposite:
 				if s.ScoreKnown {
 					v = fmt.Sprintf("%.1f/100", s.Score)
 				} else {
-					v = "unknown（样本不足或官方负载/Score 数据缺失）"
+					v = "unknown（在线负载10%不可得，综合分数据不足）"
 				}
 			}
 			icmp := "ICMP Echo 未响应率 unknown"

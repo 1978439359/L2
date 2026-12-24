@@ -33,8 +33,8 @@ func TestVPNGateQualityScoreSampleGate(t *testing.T) {
 	if !got.StabilityKnown || got.Stability != 100 {
 		t.Fatalf("stability stats should be perfect for equal successful latencies: %+v", got)
 	}
-	if !got.ScoreKnown || got.Score != 75.5 || got.OnlineLoadPct != 25 {
-		t.Fatalf("requested weights/load contribution mismatch: %+v; want 75.5", got)
+	if got.ScoreKnown || got.OnlineLoadKnown || got.OnlineLoadPct != 0 {
+		t.Fatalf("historical TotalUsers must not produce online load or a partial composite score: %+v", got)
 	}
 	if calculateVPNGateQualityWithScoreScale(three[:2], []vpnGateNode{qualityTestNode("JP", "1.1.1.1", 0, 100, 25, 80)}, 100).ScoreKnown {
 		t.Fatal("score should require at least three repeated tests")
@@ -78,8 +78,8 @@ func TestVPNGateQualityRankingAndInsufficientSamples(t *testing.T) {
 	if top := topVPNGateQuality([]vpnGateNode{a, b}, map[string]vpnGateQualityEntry{}, "", qualityBySuccess, 10); len(top) != 0 {
 		t.Fatalf("unmeasured success rate must not be ranked: %+v", top)
 	}
-	if top := topVPNGateQuality([]vpnGateNode{a, b}, h, "JP", qualityByComposite, 10); len(top) != 1 || top[0].Node.id() != a.id() {
-		t.Fatalf("country top composite wrong: %+v", top)
+	if top := topVPNGateQuality([]vpnGateNode{a, b}, h, "JP", qualityByComposite, 10); len(top) != 0 {
+		t.Fatalf("composite score must not rank without an online-load measurement: %+v", top)
 	}
 }
 
@@ -138,14 +138,26 @@ func TestVPNGateQualityExports(t *testing.T) {
 			if err != nil || len(r) != 2 || len(r[0]) != len(r[1]) {
 				t.Fatalf("invalid CSV: %v %#v", err, r)
 			}
+			loadColumn := -1
+			for i, name := range r[0] {
+				if name == "official_online_load_pct" {
+					loadColumn = i
+				}
+			}
+			if loadColumn < 0 || r[1][loadColumn] != "unknown" {
+				t.Fatalf("missing online load must export as unknown, not a percentage: %#v", r)
+			}
 		case "txt":
-			if !strings.Contains(string(data), "unknown/数据不足") || !strings.Contains(string(data), n.IP) {
+			if !strings.Contains(string(data), "unknown/数据不足") || !strings.Contains(string(data), "在线负载 unknown") || !strings.Contains(string(data), "综合分 unknown（数据不足：在线负载10%不可得）") || !strings.Contains(string(data), n.IP) {
 				t.Fatalf("TXT should make missing local fields explicit: %s", data)
 			}
 		case "json":
 			var got []vpnGateQualityRow
 			if err = json.Unmarshal(data, &got); err != nil || len(got) != 1 || got[0].Node.IP != n.IP {
 				t.Fatalf("invalid JSON: %v %+v", err, got)
+			}
+			if got[0].Stats.OnlineLoadKnown || got[0].Stats.OnlineLoadPct != 0 || got[0].Stats.ScoreKnown {
+				t.Fatalf("JSON must preserve missing load and score as unknown: %+v", got[0].Stats)
 			}
 		}
 	}
@@ -161,20 +173,30 @@ func TestVPNGateQualityNineRankingsAndInsufficientComposite(t *testing.T) {
 	hist := map[string]vpnGateQualityEntry{n.id(): {Samples: []vpnGateQualitySample{{OK: true, LatencyMS: 25, DownloadBps: 1 << 20}, {OK: true, LatencyMS: 25, DownloadBps: 1 << 20}, {OK: true, LatencyMS: 25, DownloadBps: 1 << 20}}}}
 	metrics := []vpnGateQualityMetric{qualityByMeasuredDownload, qualityByOfficialUptime, qualityByOfficialScore, qualityBySessions, qualityByLatency, qualityBySuccess, qualityByStability, qualityByOnlineLoad, qualityByComposite}
 	for _, m := range metrics {
-		if got := topVPNGateQuality([]vpnGateNode{n}, hist, "", m, 5); len(got) != 1 {
+		got := topVPNGateQuality([]vpnGateNode{n}, hist, "", m, 5)
+		if m == qualityByOnlineLoad || m == qualityByComposite {
+			if len(got) != 0 {
+				t.Errorf("unknown online load/composite must not be ranked for %s: %+v", m, got)
+			}
+			continue
+		}
+		if len(got) != 1 {
 			t.Errorf("metric %s missing ranking: %d", m, len(got))
 		}
 	}
 	summary := vpnGateQualitySummary([]vpnGateNode{n}, hist, "")
-	for _, label := range []string{"本地实测下载速度", "官方在线时长最长", "官方 Score", "在线人数最少", "Ping/延迟最低", "连接成功率", "稳定性", "在线负载最低", "成功25% + 实测延迟20% + 实测下载20% + 稳定性20% + 在线负载10% + 官方 Score 相对池内最高值归一化后5%"} {
+	for _, label := range []string{"本地实测下载速度", "官方在线时长最长", "官方 Score", "在线人数最少", "Ping/延迟最低", "连接成功率", "稳定性", "在线负载最低", "在线负载10%不可得"} {
 		if !strings.Contains(summary, label) {
 			t.Errorf("missing UI ranking %q", label)
 		}
 	}
+	if !strings.Contains(summary, "综合分 unknown（在线负载10%不可得）") || !strings.Contains(summary, "本地样本 3") || !strings.Contains(summary, "实测下载") {
+		t.Fatalf("missing composite score should preserve and show measured sample details: %s", summary)
+	}
 	n.TotalUsers = 0
 	rows := buildVPNGateQualityRows([]vpnGateNode{n}, hist, vpnGateQualityFilter{})
-	if rows[0].Stats.ScoreKnown || len(topVPNGateQuality([]vpnGateNode{n}, hist, "", qualityByComposite, 5)) != 0 {
-		t.Fatal("missing official load denominator must not earn a score")
+	if rows[0].Stats.ScoreKnown || rows[0].Stats.OnlineLoadKnown || len(topVPNGateQuality([]vpnGateNode{n}, hist, "", qualityByComposite, 5)) != 0 {
+		t.Fatal("missing/invalid online load must not earn a composite score")
 	}
 }
 
@@ -193,16 +215,47 @@ func TestVPNGateQualitySummaryShowsTenRowsPerRanking(t *testing.T) {
 		}}
 	}
 	for _, metric := range metrics {
-		if got := topVPNGateQuality(nodes, history, "", metric, 10); len(got) != 10 {
+		got := topVPNGateQuality(nodes, history, "", metric, 10)
+		if metric == qualityByOnlineLoad || metric == qualityByComposite {
+			if len(got) != 0 {
+				t.Fatalf("metric %s must not fabricate a ranking, got %d", metric, len(got))
+			}
+		} else if len(got) != 10 {
 			t.Fatalf("metric %s should return ten ranked rows, got %d", metric, len(got))
 		}
 	}
 	summary := vpnGateQualitySummary(nodes, history, "")
-	if got := strings.Count(summary, "  10."); got != len(metrics) {
-		t.Fatalf("summary should render row 10 once per ranking (%d), got %d", len(metrics), got)
+	if got := strings.Count(summary, "  10."); got != len(metrics)-2 {
+		t.Fatalf("only rankable metrics should render ranked row 10 (%d), got %d", len(metrics)-2, got)
 	}
 	if strings.Contains(summary, "  11.") {
 		t.Fatal("summary should cap each ranking at TOP10")
+	}
+	if got := strings.Count(summary, "数据不足（未排名）"); got != 10 {
+		t.Fatalf("composite section should show ten measured nodes as insufficient without ranking, got %d", got)
+	}
+}
+
+func TestVPNGateOnlineLoadIsUnknownAndLatencyDisplayMatchesRanking(t *testing.T) {
+	n := qualityTestNode("JP", "192.0.2.21", 0, 250, 10, 50)
+	if _, known := vpnGateOnlineLoad(n); known {
+		t.Fatal("VPN Gate historical TotalUsers cannot establish simultaneous online capacity")
+	}
+	withICMP := vpnGateQualityRow{Node: qualityTestNode("JP", "192.0.2.22", 0, 5, 1, 10), Stats: vpnGateQualityStats{LatencyMS: 5, ICMPLatencyMS: 80}}
+	icmpFaster := vpnGateQualityRow{Node: qualityTestNode("JP", "192.0.2.23", 0, 100, 1, 10), Stats: vpnGateQualityStats{LatencyMS: 100, ICMPLatencyMS: 40}}
+	rows := rankVPNGateQuality([]vpnGateQualityRow{withICMP, icmpFaster}, qualityByLatency)
+	if rows[0].Node.id() != icmpFaster.Node.id() {
+		t.Fatalf("latency ranking should prioritize the ICMP measurement, got %+v", rows)
+	}
+	latency, source, known := vpnGateLatency(rows[1])
+	if !known || latency != 80 || source != "本地 ICMP" {
+		t.Fatalf("display must use the same ICMP source as ranking: %d %q %v", latency, source, known)
+	}
+	node := withICMP.Node
+	history := map[string]vpnGateQualityEntry{node.id(): {Samples: []vpnGateQualitySample{{OK: true, LatencyMS: 5, DownloadBps: 1024, ICMPStatus: "measured", ICMPAttempts: 1, ICMPReplies: 1, ICMPLatencyMS: 80}}}}
+	summary := vpnGateQualitySummary([]vpnGateNode{node}, history, "")
+	if !strings.Contains(summary, "80 ms（本地 ICMP）") {
+		t.Fatalf("latency summary should display sorted ICMP latency and source: %s", summary)
 	}
 }
 

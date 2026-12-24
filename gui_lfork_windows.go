@@ -55,6 +55,8 @@ func (u *natUI) actionLFork(id string) bool {
 		u.editVPNGateQualityFilter()
 	case id == "vpnquality:export":
 		u.exportVPNGateQuality()
+	case id == "vpnquality:trend":
+		u.showVPNGateQualityTrend()
 	case id == "vpnquality:copy":
 		u.copyVPNGateQualityNode()
 	case id == "vpnquality:favorite":
@@ -94,9 +96,13 @@ func (u *natUI) actionLFork(id string) bool {
 		u.saveLogFile()
 	case id == "logdir":
 		u.openDataDir()
+	case id == "set:vpnqualityauto":
+		u.mutateSettings(func(s *clientSettings) { s.AutoVPNQuality = !s.AutoVPNQuality })
+	case id == "set:vpnrefreshauto":
+		u.mutateSettings(func(s *clientSettings) { s.AutoVPNRefresh = !s.AutoVPNRefresh })
 	case id == "set:resetacct":
 		u.resetWarpAccount()
-	case id == "set:refreshthreads", id == "set:qualitythreads", strings.HasPrefix(id, "set:key:"):
+	case id == "set:refreshthreads", id == "set:qualitythreads", id == "set:vpngatetimeout", id == "set:vpnqualityinterval", id == "set:vpnrefreshinterval", strings.HasPrefix(id, "set:key:"):
 		u.editAdvancedField(id)
 	default:
 		return false
@@ -137,6 +143,7 @@ func (u *natUI) vpnPickerHeader(c *walk.Canvas, x, y, w, h float64) {
 		{"vpnquality", tr("TOP"), true},
 		{"vpnquality:filter", tr("筛选"), true},
 		{"vpnquality:export", tr("导出"), true},
+		{"vpnquality:trend", tr("趋势"), true},
 		{"vpnquality:copy", tr("复制"), true},
 		{"vpnquality:favorite", tr("收藏"), true},
 		{"vpnquality:blacklist", tr("黑名单"), true},
@@ -210,7 +217,7 @@ func (u *natUI) runVPNBatch() {
 		u.addLog(tr("暂无可测速节点，请先点「刷新」获取节点"), true)
 		return
 	}
-	size := refreshThreads()
+	size := vpnGateBatchDownloadNodeCap
 	batches := (len(pool) + size - 1) / size
 	if vpnBatchIdx >= batches {
 		vpnBatchIdx = 0
@@ -222,7 +229,7 @@ func (u *natUI) runVPNBatch() {
 	if cc != "" {
 		where = strings.ToUpper(cc)
 	}
-	u.startVPNProbe(pool[from:to], trf("%s 第 %d/%d 批（%d-%d / %d）", where, vpnBatchIdx, batches, from+1, to, len(pool)), false)
+	u.startVPNProbe(pool[from:to], trf("%s 第 %d/%d 批（%d-%d / %d；最多 128 KiB/节点、384 KiB/批）", where, vpnBatchIdx, batches, from+1, to, len(pool)), true)
 }
 
 // runVPNDownloadTest measures the download speed of the single pinned node.
@@ -590,7 +597,7 @@ func (u *natUI) resetWarpAccount() {
 // 高级 settings card
 // ---------------------------------------------------------------------------
 
-const setAdvancedH = 40 + 52*9 + 16
+const setAdvancedH = 40 + 52*15 + 16
 
 func maskKey(k string) string {
 	if k == "" {
@@ -606,14 +613,20 @@ func (u *natUI) paintSetAdvanced(c *walk.Canvas, x, y, w float64) {
 	cy := u.card(c, x, y, w, setAdvancedH, tr("高级（L）"))
 	s := u.m.set
 	u.rowEdit(c, x, cy, w, "set:refreshthreads", tr("刷新/预筛并发线程"), itoa(int64(s.RefreshThreads)), itoa(defaultRefreshThreads))
-	u.rowEdit(c, x, cy+52, w, "set:qualitythreads", tr("连接质量检测并发线程"), itoa(int64(s.QualityThreads)), itoa(defaultQualityThreads))
-	u.rowEdit(c, x, cy+104, w, "set:key:proxycheck", tr("proxycheck.io Key（可选）"), maskKey(s.KeyProxyCheck), tr("留空用免费额度"))
-	u.rowEdit(c, x, cy+156, w, "set:key:ipapiis", tr("ipapi.is Key（可选）"), maskKey(s.KeyIPAPIis), tr("留空用免费额度"))
-	u.rowEdit(c, x, cy+208, w, "set:key:abuseipdb", tr("AbuseIPDB Key（可选）"), maskKey(s.KeyAbuseIPDB), tr("留空不查滥用史"))
-	u.rowEdit(c, x, cy+260, w, "set:key:ipqs", tr("IPQualityScore Key（可选）"), maskKey(s.KeyIPQS), tr("留空不使用"))
-	u.rowEdit(c, x, cy+312, w, "set:key:ipinfo", tr("IPinfo Token（可选）"), maskKey(s.KeyIPinfo), tr("留空不使用"))
+	u.rowEdit(c, x, cy+52, w, "set:qualitythreads", tr("连接质量检测并发"), itoa(int64(s.QualityThreads)), itoa(defaultQualityThreads))
+	u.rowEdit(c, x, cy+104, w, "set:vpngatetimeout", tr("OpenVPN 单节点超时（秒）"), itoa(int64(s.VPNProbeTimeoutSec)), itoa(defaultVPNProbeTimeoutSec))
+	u.rowEdit(c, x, cy+156, w, "set:vpngateicmp", tr("ICMP Echo 单包超时（毫秒）"), itoa(int64(s.VPNICMPTimeoutMS)), itoa(defaultVPNICMPTimeoutMS))
+	u.rowToggle(c, x, cy+208, w, "set:vpnqualityauto", tr("自动质量测速"), tr("每轮最多 3 个节点；下载总额最多 384 KiB"), s.AutoVPNQuality, true)
+	u.rowEdit(c, x, cy+260, w, "set:vpnqualityinterval", tr("自动测速间隔（分钟）"), itoa(int64(s.AutoVPNQualityIntervalMin)), itoa(defaultAutoVPNQualityIntervalMin))
+	u.rowToggle(c, x, cy+312, w, "set:vpnrefreshauto", tr("自动刷新 VPN Gate 节点池"), tr("默认关闭；至少间隔 6 小时"), s.AutoVPNRefresh, true)
+	u.rowEdit(c, x, cy+364, w, "set:vpnrefreshinterval", tr("自动刷新间隔（小时）"), itoa(int64(s.AutoVPNRefreshIntervalHours)), itoa(defaultAutoVPNRefreshIntervalHours))
+	u.rowEdit(c, x, cy+416, w, "set:key:proxycheck", tr("proxycheck.io Key（可选）"), maskKey(s.KeyProxyCheck), tr("留空用免费额度"))
+	u.rowEdit(c, x, cy+468, w, "set:key:ipapiis", tr("ipapi.is Key（可选）"), maskKey(s.KeyIPAPIis), tr("留空用免费额度"))
+	u.rowEdit(c, x, cy+520, w, "set:key:abuseipdb", tr("AbuseIPDB Key（可选）"), maskKey(s.KeyAbuseIPDB), tr("留空不查滥用史"))
+	u.rowEdit(c, x, cy+572, w, "set:key:ipqs", tr("IPQualityScore Key（可选）"), maskKey(s.KeyIPQS), tr("留空不使用"))
+	u.rowEdit(c, x, cy+624, w, "set:key:ipinfo", tr("IPinfo Token（可选）"), maskKey(s.KeyIPinfo), tr("留空不使用"))
 	// Action row: account reset and imported-profile management.
-	by := cy + 368
+	by := cy + 676
 	u.txt(c, x+16, by+4, w-420, 20, tr("WARP 账号自动复用；需要换号时手动重置"), u.f.f9, th.dim)
 	u.button(c, x+w-16-130, by, 130, 30, "set:resetacct", tr("重置 WARP 账号"), false, !u.m.connecting && !u.m.working)
 	by += 52
@@ -663,10 +676,18 @@ func (u *natUI) editAdvancedField(id string) {
 	}
 	s := u.m.set
 	fields := map[string]field{
-		"set:refreshthreads": {tr("刷新/预筛并发线程"), tr("1-64，默认 24"), itoa(int64(s.RefreshThreads)), false,
-			intField(1, 64, func(c *clientSettings) *int { return &c.RefreshThreads })},
-		"set:qualitythreads": {tr("连接质量检测并发线程"), tr("1-32，默认 16（每个线程起一个探测内核，约 26 MB）"), itoa(int64(s.QualityThreads)), false,
-			intField(1, 32, func(c *clientSettings) *int { return &c.QualityThreads })},
+		"set:refreshthreads": {tr("刷新/预筛并发线程"), tr("1-8，默认 2"), itoa(int64(s.RefreshThreads)), false,
+			intField(1, 8, func(c *clientSettings) *int { return &c.RefreshThreads })},
+		"set:qualitythreads": {tr("连接质量检测并发"), tr("1-4，默认 1（每个并发会启动一个隔离探测内核）"), itoa(int64(s.QualityThreads)), false,
+			intField(1, 4, func(c *clientSettings) *int { return &c.QualityThreads })},
+		"set:vpngatetimeout": {tr("OpenVPN 单节点超时（秒）"), tr("20-120 秒，默认 45"), itoa(int64(s.VPNProbeTimeoutSec)), false,
+			intField(20, 120, func(c *clientSettings) *int { return &c.VPNProbeTimeoutSec })},
+		"set:vpngateicmp": {tr("ICMP Echo 单包超时（毫秒）"), tr("250-2000 毫秒，默认 1000"), itoa(int64(s.VPNICMPTimeoutMS)), false,
+			intField(250, 2000, func(c *clientSettings) *int { return &c.VPNICMPTimeoutMS })},
+		"set:vpnqualityinterval": {tr("自动测速间隔（分钟）"), tr("30-1440 分钟；默认 60；自动测速默认关闭"), itoa(int64(s.AutoVPNQualityIntervalMin)), false,
+			intField(30, 1440, func(c *clientSettings) *int { return &c.AutoVPNQualityIntervalMin })},
+		"set:vpnrefreshinterval": {tr("自动刷新间隔（小时）"), tr("6-168 小时；默认 24；自动刷新默认关闭"), itoa(int64(s.AutoVPNRefreshIntervalHours)), false,
+			intField(6, 168, func(c *clientSettings) *int { return &c.AutoVPNRefreshIntervalHours })},
 		"set:key:proxycheck": {"proxycheck.io Key", tr("可选；留空使用免费额度"), s.KeyProxyCheck, true,
 			keyField(func(c *clientSettings) *string { return &c.KeyProxyCheck })},
 		"set:key:ipapiis": {"ipapi.is Key", tr("可选；留空使用免费额度"), s.KeyIPAPIis, true,
@@ -792,7 +813,11 @@ func (u *natUI) editVPNGateQualityFilter() {
 }
 
 func (u *natUI) exportVPNGateQuality() {
-	rows := buildVPNGateQualityRows(u.m.vpnNodes, vpnGateQualitySnapshot(), u.m.vpnQualityFilter)
+	country := ""
+	if !u.m.vpnQualityGlobal {
+		country = u.vpnQualityCountry()
+	}
+	rows := vpnQualityExportRows(u.m.vpnNodes, vpnGateQualitySnapshot(), u.m.vpnQualityFilter, country, qualityByMeasuredDownload)
 	if len(rows) == 0 {
 		u.addLog(tr("筛选后没有可导出的节点"), true)
 		return
@@ -822,6 +847,16 @@ func (u *natUI) exportVPNGateQuality() {
 		return
 	}
 	u.addLog(tr("VPN Gate 质量数据已导出：")+path, false)
+}
+
+func (u *natUI) showVPNGateQualityTrend() {
+	n, ok := u.vpnQualityTarget()
+	if !ok {
+		u.addLog(tr("暂无 VPN Gate 节点历史可浏览"), true)
+		return
+	}
+	text := vpnGateQualityTrend(n.id(), vpnGateQualitySnapshot())
+	u.infoDialog(tr("VPN Gate 历史趋势"), n.CountryLong+" · "+n.IP, strings.Split(strings.TrimSuffix(text, "\n"), "\n"))
 }
 
 func (u *natUI) copyVPNGateQualityNode() {

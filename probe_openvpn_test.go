@@ -117,20 +117,21 @@ func TestProbeDownloadTriesEverySource(t *testing.T) {
 // TestProbeConcurrencyStaysWithinMemoryBudget bounds the resident cost of a
 // sweep: each slot is a full mihomo process (~26 MB measured).
 func TestProbeConcurrencyStaysWithinMemoryBudget(t *testing.T) {
+	setProbeThreads(defaultRefreshThreads, defaultQualityThreads)
 	cfg := DefaultProbeConfig()
 	const perCoreMB = 26
-	if got := cfg.Concurrency * perCoreMB; got > 500 {
+	if cfg.Concurrency != 1 {
+		t.Fatalf("volunteer relay default should be serial, got %d workers", cfg.Concurrency)
+	}
+	if got := cfg.Concurrency * perCoreMB; got > 104 {
 		t.Fatalf("%d concurrent cores would reserve ~%d MB, which is too much for a transient test",
 			cfg.Concurrency, got)
 	}
-	if cfg.Concurrency < 10 {
-		t.Fatalf("concurrency %d makes a 99-node sweep take too long", cfg.Concurrency)
+	if cfg.Concurrency > 4 {
+		t.Fatalf("volunteer relay concurrency must never exceed four, got %d", cfg.Concurrency)
 	}
-	// And the whole sweep has to finish in a sitting: rounds x per-node budget.
-	rounds := (99 + cfg.Concurrency - 1) / cfg.Concurrency
-	worst := time.Duration(rounds) * (cfg.PerNodeTimeout - probeReachTimeout)
-	if worst > 5*time.Minute {
-		t.Fatalf("a 99-node sweep can take %v, which is longer than a user will wait", worst)
+	if vpnGateManualProbeNodeCap > 5 || vpnGateAutoProbeNodeCap > 3 {
+		t.Fatalf("UI probe node caps unexpectedly large: manual=%d auto=%d", vpnGateManualProbeNodeCap, vpnGateAutoProbeNodeCap)
 	}
 }
 

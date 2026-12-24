@@ -95,8 +95,8 @@ type ProbeConfig struct {
 	// most of a 94-node list before any handshake was even attempted.
 	SkipReachCheck bool
 	// SkipDownload ends each node after the real OpenVPN handshake (stage two
-	// of the L fork's fast test). The download sample only runs when the user
-	// clicks 测下载 on a single node.
+	// of the L fork's fast test). When false, the real download sample uses the
+	// per-node and aggregate byte limits below; this also supports bounded batches.
 	SkipDownload bool
 }
 
@@ -767,14 +767,43 @@ func probeDownload(mixedPort int, maxBytes int, maxDuration time.Duration, minBy
 		},
 	}
 	var lastErr error
+	var totalGot int64
+	deadline := time.Now().Add(maxDuration + 3*time.Second)
 	for src := 0; src <= len(throughputFallbackURLs); src++ {
-		bps, got, err = probeDownloadFrom(client, src, maxBytes, maxDuration, minBytes)
+		remainingBytes := remainingProbeBytes(maxBytes, totalGot)
+		if remainingBytes <= 0 {
+			break
+		}
+		window := time.Until(deadline)
+		if window <= 0 {
+			lastErr = fmt.Errorf("下载测速总超时")
+			break
+		}
+		if window < maxDuration {
+			maxDuration = window
+		}
+		client.Timeout = maxDuration + time.Second
+		bps, got, err = probeDownloadFrom(client, src, remainingBytes, maxDuration, minBytes)
+		totalGot += got
 		if err == nil {
-			return bps, got, nil
+			return bps, totalGot, nil
 		}
 		lastErr = err
+		if remainingBytes < int(minBytes) {
+			break
+		}
 	}
-	return bps, got, lastErr
+	return bps, totalGot, lastErr
+}
+
+func remainingProbeBytes(budget int, consumed int64) int {
+	if budget <= 0 || consumed >= int64(budget) {
+		return 0
+	}
+	if consumed <= 0 {
+		return budget
+	}
+	return budget - int(consumed)
 }
 
 // probeDownloadFrom measures one source. src==0 is Cloudflare's speed endpoint;

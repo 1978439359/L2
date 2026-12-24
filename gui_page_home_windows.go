@@ -1917,9 +1917,10 @@ func (u *natUI) runVPNProbe() {
 //	stage 1  TCP reach through a throw-away WARP netstack, refreshThreads()
 //	         workers, 3 s each — drops relays whose port is dead;
 //	stage 2  a real OpenVPN handshake per surviving relay through probe cores,
-//	         qualityThreads() workers, no download.
+//	         qualityThreads() workers; download mode adds a strictly capped sample.
 //
-// download=true is the single-node 测下载 action: handshake plus download sample.
+// download=true runs handshake plus a bounded real download sample; manual and
+// automatic batches share the same per-node and aggregate byte caps.
 func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) {
 	if u.m.vpnProbeBusy {
 		// 重复点击（或重绘前命中的旧热区）：取消上一次，不启动新的测速。
@@ -1933,6 +1934,14 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 	if len(nodes) == 0 {
 		u.addLog(tr("暂无可测速节点，请先点「刷新」获取节点"), true)
 		return
+	}
+	capNodes := vpnGateManualProbeNodeCap
+	if download {
+		capNodes = vpnGateBatchDownloadNodeCap
+	}
+	if len(nodes) > capNodes {
+		nodes = append([]vpnGateNode(nil), nodes[:capNodes]...)
+		scope += trf("（本轮安全上限 %d 个）", capNodes)
 	}
 	u.m.vpnProbeBusy = true
 	u.m.vpnProbeDone = 0
@@ -1953,7 +1962,12 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 
 	cfg := DefaultProbeConfig()
 	cfg.Concurrency = qualityThreads()
+	cfg.PerNodeTimeout = time.Duration(u.m.set.VPNProbeTimeoutSec) * time.Second
 	cfg.SkipDownload = !download
+	if download {
+		cfg.BytesPerNode = vpnGateBatchDownloadBytesPerNode
+		cfg.TotalBytes = vpnGateBatchDownloadTotalBytes
+	}
 	cfg.Render = u.probeRenderConfig
 	cfg.Log = func(s string) {
 		u.sync(func() { u.addLog(s, false) })
@@ -1981,6 +1995,8 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 			Proto:  n.Proto,
 		})
 	}
+	icmpNodes := append([]ProbeNode(nil), pnodes...)
+	icmpTimeoutMS := u.m.set.VPNICMPTimeoutMS
 	// Snapshot the mode before leaving the GUI thread: settings can be edited
 	// while the probe runs, and reading u.m.set from a worker is a data race.
 	subMode := u.m.set.ConnMode == "subscription"
@@ -2006,6 +2022,17 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 			pnodes, pre = u.probeStageOne(ctx, pnodes)
 		}
 		outcomes := append(pre, RunOpenVPNProbe(ctx, cfg, pnodes)...)
+		icmpResults := make(map[string]vpnGateICMPResult, len(icmpNodes))
+		icmpTimeout := time.Duration(icmpTimeoutMS) * time.Millisecond
+		if icmpTimeout < 250*time.Millisecond || icmpTimeout > 2*time.Second {
+			icmpTimeout = time.Duration(defaultVPNICMPTimeoutMS) * time.Millisecond
+		}
+		for _, n := range icmpNodes {
+			if ctx.Err() != nil {
+				break
+			}
+			icmpResults[n.ID] = measureVPNGateICMP(ctx, n.Server, 3, icmpTimeout)
+		}
 		u.probeCarrier = nil
 		u.sync(func() {
 			cancel()
@@ -2018,7 +2045,16 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 			for _, o := range outcomes {
 				if !errors.Is(o.Err, context.Canceled) {
 					good := o.HandshakeOnly || o.BudgetSkipped() || (o.Err == nil && o.Bps > 0)
-					qualitySamples[o.NodeID] = vpnGateQualitySample{At: time.Now(), OK: good, LatencyMS: o.HandshakeMS, DownloadBps: o.Bps}
+					sample := vpnGateQualitySample{At: time.Now(), OK: good, LatencyMS: o.HandshakeMS, DownloadBps: o.Bps}
+					if ping, ok := icmpResults[o.NodeID]; ok {
+						sample.ICMPStatus = ping.Status
+						if ping.Known {
+							sample.ICMPAttempts, sample.ICMPReplies, sample.ICMPLatencyMS = ping.Attempts, ping.Replies, ping.LatencyMS
+						}
+					} else {
+						sample.ICMPStatus = "unknown: canceled or not attempted"
+					}
+					qualitySamples[o.NodeID] = sample
 				}
 				// Publish 类型 / 延迟 / 速度 (or 失败) straight into the pool so
 				// the picker rows update immediately, not on the next reload.

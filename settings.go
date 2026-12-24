@@ -176,8 +176,14 @@ type clientSettings struct {
 	// L fork: worker counts. RefreshThreads drives the pool refresh and the
 	// first (TCP reach) stage of a speed test; QualityThreads drives the second
 	// stage (real OpenVPN handshakes, one probe core per worker).
-	RefreshThreads int `json:"refresh_threads"`
-	QualityThreads int `json:"quality_threads"`
+	RefreshThreads              int  `json:"refresh_threads"`
+	QualityThreads              int  `json:"quality_threads"`
+	VPNProbeTimeoutSec          int  `json:"vpn_probe_timeout_sec,omitempty"`
+	VPNICMPTimeoutMS            int  `json:"vpn_icmp_timeout_ms,omitempty"`
+	AutoVPNQuality              bool `json:"auto_vpn_quality,omitempty"`
+	AutoVPNQualityIntervalMin   int  `json:"auto_vpn_quality_interval_min,omitempty"`
+	AutoVPNRefresh              bool `json:"auto_vpn_refresh,omitempty"`
+	AutoVPNRefreshIntervalHours int  `json:"auto_vpn_refresh_interval_hours,omitempty"`
 	// LogOff stops the run log from recording new lines (errors still show).
 	LogOff bool `json:"log_off,omitempty"`
 	// VerboseCoreLog forwards every mihomo line to the log panel. Off (default):
@@ -206,10 +212,15 @@ type clientSettings struct {
 
 const settingsName = "settings.json"
 
-// Default worker counts (L fork spec: refresh 24, connection quality 16).
+// Conservative default worker counts for volunteer relays. Explicit user values
+// remain configurable but are clamped to small upper bounds.
 const (
-	defaultRefreshThreads = 24
-	defaultQualityThreads = 16
+	defaultRefreshThreads              = 2
+	defaultQualityThreads              = 1
+	defaultVPNProbeTimeoutSec          = 45
+	defaultVPNICMPTimeoutMS            = 1000
+	defaultAutoVPNQualityIntervalMin   = 60
+	defaultAutoVPNRefreshIntervalHours = 24
 )
 
 func defaultSettings() clientSettings {
@@ -231,10 +242,14 @@ func defaultSettings() clientSettings {
 		// ran on whatever the rule editor happened to contain, which on a fresh
 		// install is "everything direct" — a first connect that looks broken
 		// because nothing is being proxied.
-		ProxyMode:      modeGlobal,
-		EndpointRank:   rankSpeed,
-		RefreshThreads: defaultRefreshThreads,
-		QualityThreads: defaultQualityThreads,
+		ProxyMode:                   modeGlobal,
+		EndpointRank:                rankSpeed,
+		RefreshThreads:              defaultRefreshThreads,
+		QualityThreads:              defaultQualityThreads,
+		VPNProbeTimeoutSec:          defaultVPNProbeTimeoutSec,
+		VPNICMPTimeoutMS:            defaultVPNICMPTimeoutMS,
+		AutoVPNQualityIntervalMin:   defaultAutoVPNQualityIntervalMin,
+		AutoVPNRefreshIntervalHours: defaultAutoVPNRefreshIntervalHours,
 	}
 }
 
@@ -499,14 +514,41 @@ func (s *clientSettings) normalize() {
 	if s.RefreshThreads <= 0 {
 		s.RefreshThreads = defaultRefreshThreads
 	}
-	if s.RefreshThreads > 64 {
-		s.RefreshThreads = 64
+	if s.RefreshThreads > 8 {
+		s.RefreshThreads = 8
 	}
 	if s.QualityThreads <= 0 {
 		s.QualityThreads = defaultQualityThreads
 	}
-	if s.QualityThreads > 32 {
-		s.QualityThreads = 32
+	if s.QualityThreads > 4 {
+		s.QualityThreads = 4
+	}
+	if s.VPNProbeTimeoutSec <= 0 {
+		s.VPNProbeTimeoutSec = defaultVPNProbeTimeoutSec
+	}
+	if s.VPNProbeTimeoutSec < 20 {
+		s.VPNProbeTimeoutSec = 20
+	}
+	if s.VPNProbeTimeoutSec > 120 {
+		s.VPNProbeTimeoutSec = 120
+	}
+	if s.VPNICMPTimeoutMS < 250 {
+		s.VPNICMPTimeoutMS = defaultVPNICMPTimeoutMS
+	}
+	if s.VPNICMPTimeoutMS > 2000 {
+		s.VPNICMPTimeoutMS = 2000
+	}
+	if s.AutoVPNQualityIntervalMin < 30 {
+		s.AutoVPNQualityIntervalMin = defaultAutoVPNQualityIntervalMin
+	}
+	if s.AutoVPNQualityIntervalMin > 1440 {
+		s.AutoVPNQualityIntervalMin = 1440
+	}
+	if s.AutoVPNRefreshIntervalHours < 6 {
+		s.AutoVPNRefreshIntervalHours = defaultAutoVPNRefreshIntervalHours
+	}
+	if s.AutoVPNRefreshIntervalHours > 168 {
+		s.AutoVPNRefreshIntervalHours = 168
 	}
 	setProbeThreads(s.RefreshThreads, s.QualityThreads)
 	for _, k := range []*string{&s.KeyProxyCheck, &s.KeyIPAPIis, &s.KeyAbuseIPDB, &s.KeyIPQS, &s.KeyIPinfo} {

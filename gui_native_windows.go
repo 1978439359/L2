@@ -252,6 +252,7 @@ func newNatModel() *natModel {
 		nodeFilter:       "all",
 		nodeSort:         "latency",
 		vpnQualityGlobal: true,
+		vpnQualityFilter: vpnGateQualityFilter{ExcludeBlacklisted: true},
 		logTab:           "run",
 		set:              defaultSettings(),
 	}
@@ -673,6 +674,7 @@ func runNativeGUI(ctx context.Context, _ options) error {
 	// frame counter rides on paint, the round-trip probe waits from another
 	// goroutine. Nothing is logged until something is actually slow.
 	u.startUIStallProbe()
+	go u.autoVPNGateScheduler()
 	u.startAutoClick()
 
 	// Auto-connect starts here, after the window exists: the connect pipeline
@@ -1801,6 +1803,21 @@ func (u *natUI) refreshVPNGatePool(force ...bool) {
 				u.m.vpnPoolNote = ""
 				if err != nil {
 					u.addLog(trf("VPN Gate 节点刷新失败：%s（沿用缓存列表）", vpnShortErr(err)), true)
+				}
+			}
+			if len(fresh) > 0 && u.m.set.AutoVPNQuality && !u.m.vpnProbeBusy && u.ctx.Err() == nil {
+				autoNodes := make([]vpnGateNode, 0, vpnGateAutoProbeNodeCap)
+				for _, n := range u.m.vpnNodes {
+					if !n.Imported {
+						autoNodes = append(autoNodes, n)
+					}
+				}
+				sortVPNGateNodesByLatency(autoNodes)
+				if len(autoNodes) > vpnGateAutoProbeNodeCap {
+					autoNodes = autoNodes[:vpnGateAutoProbeNodeCap]
+				}
+				if len(autoNodes) > 0 {
+					u.startVPNProbe(autoNodes, tr("拉取后自动测速（至多 3 个节点；下载总额最多 384 KiB）"), true)
 				}
 			}
 			u.invalidate()

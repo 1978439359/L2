@@ -50,6 +50,8 @@ object EngineBridge {
      * 分享/导出走文件（见 [logsText]），一行不少。
      */
     private const val LOG_KEEP = 1000
+    private const val MAX_BATCH_HANDSHAKE_NODES = 32
+    private const val MAX_BATCH_DOWNLOAD_NODES = 3
 
     /**
      * 日志行合并发布的间隔。
@@ -775,27 +777,27 @@ object EngineBridge {
     )
 
     /**
-     * 对给定节点做**真实 OpenVPN 握手**测试并把结果落盘（阻塞，几秒到两三分钟）。
+     * 对给定节点做真实 OpenVPN 握手，按需追加有字节/超时上限的真实下载实测，并落盘。
      *
      * 为什么要专门测：列表里显示的延迟是 api 域名的 TCP 连接时间，跟这个节点
      * 能不能握手、握手多久无关。2026-11-01 真机：显示 193~214ms 的三个美国节点
      * 全部连不上，而 JP/KR 节点多的国家能连上 —— 只有真握手能分辨。
      *
-     * 必须在 IO 线程调用；引擎侧并发 6，单个节点最多 10 秒（100 个最坏约 3 分钟）。
+     * 必须在 IO 线程调用。下载模式最多 3 个节点；单纯握手模式最多 32 个。
      */
-    fun testOpenVpnNodes(context: Context, ids: List<String>): List<NodeProbeResult> {
-        if (ids.isEmpty()) return emptyList()
+    fun testOpenVpnNodes(context: Context, ids: List<String>, download: Boolean = false): List<NodeProbeResult> {
+        val boundedIds = ids.take(if (download) MAX_BATCH_DOWNLOAD_NODES else MAX_BATCH_HANDSHAKE_NODES)
+        if (boundedIds.isEmpty()) return emptyList()
         // 订阅模式下握手测速也经订阅节点前置，与用户随后连接走的链路一致。
         // 提到函数级：下面写探测结果时要用它决定存到哪条链路的键下。
         val subMode = runCatching { SettingsStore.load(context).isSubscription }.getOrDefault(false)
         val raw = try {
-            // L：批量测速只做握手（两段式第二段），下载速度只在单节点点按时测。
-            engineOrCreate(context).testOpenVPNNodesEx(ids.joinToString(","), subMode, false)
+            engineOrCreate(context).testOpenVPNNodesEx(boundedIds.joinToString(","), subMode, download)
         } catch (t: Throwable) {
             note("[ui] 握手测速调用失败：${t.message}")
             return emptyList()
         }
-        val out = ArrayList<NodeProbeResult>(ids.size)
+        val out = ArrayList<NodeProbeResult>(boundedIds.size)
         var stopped = false
         try {
             val o = JSONObject(raw)
@@ -839,10 +841,10 @@ object EngineBridge {
         // 只有握手没有速度的节点在界面上属于失败态，日志里也要能一眼看出来。
         val withSpeed = out.count { it.ok && it.bps > 0 }
         note(
-            "[ui] 握手 + 测速完成：${out.size}/${ids.size} 个节点已测，$ok 个能握手、" +
+            "[ui] ${if (download) "握手 + 下载" else "握手"}完成：${out.size}/${boundedIds.size} 个节点已测，$ok 个能握手、" +
                 "$withSpeed 个测到速度" +
                 if (stopped) {
-                    "（本轮被停止，${ids.size - out.size} 个未测，保留原有结果）"
+                    "（本轮被停止，${boundedIds.size - out.size} 个未测，保留原有结果）"
                 } else {
                     "（结果已用于排序）"
                 }
@@ -865,7 +867,7 @@ object EngineBridge {
      * L：把与引擎相关的 L 设置推给引擎（启动时、设置改动后、连接前都调用）。
      *  - 日志总开关
      *  - 内核详细日志（关 = mihomo 逐连接日志合并）
-     *  - 测速并发：刷新（TCP 延迟阶段）/ 连接质量（握手阶段），默认 24 / 16
+     *  - 测速并发与质量测速超时：刷新 4、质量 2，超时默认 20 秒
      *  - 导入的 .ovpn（作为 OpenVPN 出口候选，ID 以 imp- 开头）
      */
     fun applyLSettings(context: Context, from: Engine_? = engine) {
@@ -876,10 +878,12 @@ object EngineBridge {
             .onFailure { note("[ui] 设置内核详细日志失败：${it.message}") }
         runCatching {
             e.setProbeTuning(
-                s.probeRefreshThreads.coerceIn(1, 64).toLong(),
-                s.probeQualityThreads.coerceIn(1, 64).toLong(),
+                s.probeRefreshThreads.coerceIn(1, 16).toLong(),
+                s.probeQualityThreads.coerceIn(1, 8).toLong(),
             )
         }.onFailure { note("[ui] 设置测速并发失败：${it.message}") }
+        runCatching { e.setQualityProbeTimeout(s.probeQualityTimeoutSec.coerceIn(5, 60).toLong()) }
+            .onFailure { note("[ui] 设置质量测速超时失败：${it.message}") }
         runCatching { e.setImportedOVPN(ImportedOvpn.engineJson(context)) }
             .onFailure { note("[ui] 载入导入的 .ovpn 失败：${it.message}") }
     }
@@ -1360,3 +1364,4 @@ data class VpnState(
     val displayIp: String get() = if (isConnected) exitIp else localIp
     val displayCountry: String get() = if (isConnected) country else localCountry
 }
+    private const val MAX_BATCH_DOWNLOAD_NODES = 3

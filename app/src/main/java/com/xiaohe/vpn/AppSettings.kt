@@ -139,8 +139,12 @@ data class AppSettings(
     val logEnabled: Boolean = true,
     /** L：内核详细日志（默认关：合并 mihomo 逐连接日志，拨号失败 10 秒汇总一行）。 */
     val verboseCoreLog: Boolean = false,
-    val probeRefreshThreads: Int = 24,
-    val probeQualityThreads: Int = 16,
+    /** 节点刷新时 TCP 探测并发；低默认值避免同时拨号过多公网节点。 */
+    val probeRefreshThreads: Int = 4,
+    /** 质量/下载实测并发；批量下载另有严格的节点数量上限。 */
+    val probeQualityThreads: Int = 2,
+    /** 单节点 OpenVPN 握手与数据面下载实测超时（秒）。 */
+    val probeQualityTimeoutSec: Int = 20,
     val ovpnPreferPorts: String = "443,1194",
     val ovpnImported: Boolean = false,
     val ovpnImportSel: String = "",
@@ -236,8 +240,9 @@ object SettingsStore {
             logAutoScroll = p.getBoolean("logAutoScroll", d.logAutoScroll),
             logEnabled = p.getBoolean("logEnabled", d.logEnabled),
             verboseCoreLog = p.getBoolean("verboseCoreLog", d.verboseCoreLog),
-            probeRefreshThreads = p.getInt("probeRefreshThreads", d.probeRefreshThreads),
-            probeQualityThreads = p.getInt("probeQualityThreads", d.probeQualityThreads),
+            probeRefreshThreads = p.getInt("probeRefreshThreads", d.probeRefreshThreads).coerceIn(1, 16),
+            probeQualityThreads = p.getInt("probeQualityThreads", d.probeQualityThreads).coerceIn(1, 8),
+            probeQualityTimeoutSec = p.getInt("probeQualityTimeoutSec", d.probeQualityTimeoutSec).coerceIn(5, 60),
             ovpnPreferPorts = p.getString("ovpnPreferPorts", d.ovpnPreferPorts) ?: d.ovpnPreferPorts,
             ovpnImported = p.getBoolean("ovpnImported", d.ovpnImported),
             ovpnImportSel = p.getString("ovpnImportSel", d.ovpnImportSel) ?: d.ovpnImportSel,
@@ -296,6 +301,7 @@ object SettingsStore {
             putBoolean("verboseCoreLog", s.verboseCoreLog)
             putInt("probeRefreshThreads", s.probeRefreshThreads)
             putInt("probeQualityThreads", s.probeQualityThreads)
+            putInt("probeQualityTimeoutSec", s.probeQualityTimeoutSec)
             putString("ovpnPreferPorts", s.ovpnPreferPorts)
             putBoolean("ovpnImported", s.ovpnImported)
             putString("ovpnImportSel", s.ovpnImportSel)

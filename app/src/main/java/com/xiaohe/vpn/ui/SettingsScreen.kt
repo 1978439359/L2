@@ -472,16 +472,23 @@ fun SettingsScreen(
                 RowDivider()
                 InputSettingRow(
                     title = tr(lang, "刷新并发线程", "Refresh threads"),
-                    subtitle = tr(lang, "节点刷新的 TCP 延迟阶段，默认 24（1–64）", "Default 24"),
+                    subtitle = tr(lang, "节点刷新的 TCP 拨号阶段，默认 4（1–16）", "Default 4 (1–16)"),
                     value = settings.probeRefreshThreads.toString(),
-                    onChange = { v -> v.toIntOrNull()?.let { onChange(settings.copy(probeRefreshThreads = it.coerceIn(1, 64))) } },
+                    onChange = { v -> v.toIntOrNull()?.let { onChange(settings.copy(probeRefreshThreads = it.coerceIn(1, 16))) } },
                 )
                 RowDivider()
                 InputSettingRow(
                     title = tr(lang, "连接质量测速线程", "Quality-test threads"),
-                    subtitle = tr(lang, "握手测速阶段，默认 16（1–64）", "Default 16"),
+                    subtitle = tr(lang, "OpenVPN 实测并发，默认 2（1–8）", "Default 2 (1–8)"),
                     value = settings.probeQualityThreads.toString(),
-                    onChange = { v -> v.toIntOrNull()?.let { onChange(settings.copy(probeQualityThreads = it.coerceIn(1, 64))) } },
+                    onChange = { v -> v.toIntOrNull()?.let { onChange(settings.copy(probeQualityThreads = it.coerceIn(1, 8))) } },
+                )
+                RowDivider()
+                InputSettingRow(
+                    title = tr(lang, "单节点测速超时（秒）", "Per-node test timeout (s)"),
+                    subtitle = tr(lang, "控制 OpenVPN 握手与实测下载，默认 20 秒（5–60）", "OpenVPN handshake/download timeout; default 20s (5–60)"),
+                    value = settings.probeQualityTimeoutSec.toString(),
+                    onChange = { v -> v.toIntOrNull()?.let { onChange(settings.copy(probeQualityTimeoutSec = it.coerceIn(5, 60))) } },
                 )
                 RowDivider()
                 NavSettingRow(
@@ -874,6 +881,38 @@ fun SettingsScreen(
             locale = locale,
             nodes = nodes,
             subMode = settings.isSubscription,
+            onBatchDownload = { candidates ->
+                if (probing || refreshing || EngineBridge.longTaskRunning(ctx)) {
+                    Toast.makeText(ctx, tr(lang, "已有节点任务在进行", "A node task is already running"), Toast.LENGTH_SHORT).show()
+                } else if (EngineBridge.state.value.isBusy) {
+                    Toast.makeText(ctx, tr(lang, "请先等待连接操作完成", "Wait for the connection operation to finish"), Toast.LENGTH_SHORT).show()
+                } else {
+                    val targets = candidates.take(3)
+                    if (targets.isNotEmpty()) {
+                        probing = true
+                        probeJob = ovpnScope.launch {
+                            try {
+                                EngineBridge.note("[ui] 排行榜前 ${targets.size} 名批量实测下载（最多 3 个节点；受低并发、超时与流量上限约束）")
+                                val results = withContext(Dispatchers.IO) {
+                                    EngineBridge.testOpenVpnNodes(ctx, targets.map { it.id }, download = true)
+                                }
+                                if (results.isEmpty()) {
+                                    EngineBridge.note("[ui] 批量下载未返回结果；保留已有历史")
+                                } else {
+                                    results.filter { it.ok && it.bps > 0 }.forEach { NodeSpeedStore.remember(ctx, it.id, it.bps) }
+                                    EngineBridge.note("[ui] 批量下载完成：${results.size}/${targets.size} 个，${results.count { it.ok && it.bps > 0 }} 个拿到真实下载样本")
+                                }
+                            } catch (_: kotlinx.coroutines.CancellationException) {
+                            } catch (t: Throwable) {
+                                EngineBridge.note("[ui] 批量下载异常：${t.javaClass.simpleName}: ${t.message}")
+                            } finally {
+                                probing = false
+                                nodeVersion++
+                            }
+                        }
+                    }
+                }
+            },
             selectedCountry = settings.openvpnCountry,
             selectedNodeId = settings.openvpnNodeId,
             refreshing = refreshing,
@@ -914,16 +953,17 @@ fun SettingsScreen(
                                 val cc = settings.openvpnCountry
                                 val pinned = settings.openvpnNodeId
                                 // L：三种测速范围 ——
-                                //   all      一键测速：当前列表全部节点（只握手，16 并发）
+                                //   all      小批握手抽样（默认 8、上限 32，不对整个节点库发起探测）
                                 //   selected 测选中：选中的节点 / 选中的国家
                                 //   next     翻批：下一批（每批 2×质量并发）还没测过的节点
-                                val batch = if (kind == "auto") 1 else (settings.probeQualityThreads.coerceIn(1, 64) * 2)
+                                val threads = settings.probeQualityThreads.coerceIn(1, 8)
+                                val batch = if (kind == "auto") 1 else threads * (if (kind == "all") 4 else 2)
                                 val scopeNodes = when (kind) {
                                     "selected" -> when {
                                         pinned.isNotEmpty() -> nodes.filter { it.id == pinned }
                                         cc.isNotEmpty() -> nodes.filter { it.cc == cc }
                                         else -> nodes
-                                    }.sortedWith(vpnGateNodeOrder)
+                                    }.sortedWith(vpnGateNodeOrder).take(batch)
                                     "auto" -> {
                                         val pool = if (cc.isNotEmpty()) nodes.filter { it.cc == cc } else nodes
                                         pool.filter { !it.hasProbe }.take(batch).ifEmpty { pool.sortedWith(vpnGateNodeOrder).take(batch) }
@@ -938,7 +978,7 @@ fun SettingsScreen(
                                             pool.drop(start).take(batch)
                                         }.also { probeBatch++ }
                                     }
-                                    else -> nodes.sortedWith(vpnGateNodeOrder)
+                                    else -> nodes.sortedWith(vpnGateNodeOrder).take(batch)
                                 }
                                 val ids = scopeNodes.map { it.id }
                                 if (ids.isEmpty()) {
@@ -948,17 +988,16 @@ fun SettingsScreen(
                                 val scopeText = when (kind) {
                                     "next" -> "翻批"
                                     "auto" -> "自动小批"
-                                    "all" -> "全部"
+                                    "all" -> "有限抽样"
                                     else -> when {
                                         pinned.isNotEmpty() -> "当前节点"
                                         cc.isNotEmpty() -> "地区 ${countryDisplayName(cc)}"
-                                        else -> "全部"
+                                        else -> "有限抽样"
                                     }
                                 }
                                 EngineBridge.note(
                                     if (kind == "auto") "[ui] 自动真实质量测试：1 个节点，OpenVPN 握手 + 下载"
-                                    else "[ui] 开始握手测速：${ids.size} 个节点（$scopeText，并发 ${settings.probeQualityThreads}）；" +
-                                        "只握手、不测下载、不建系统 VPN（下载速度请长按单个节点测）"
+                                    else "[ui] 开始小批握手抽样：${ids.size} 个节点（$scopeText，并发 $threads）；只握手，不测下载、不建系统 VPN"
                                 )
                                 val results = withContext(Dispatchers.IO) {
                                     if (kind == "auto") {
@@ -1253,6 +1292,7 @@ private fun OpenVpnNodeSheet(
     progress: String,
     onRefresh: () -> Unit,
     onProbe: (String) -> Unit,
+    onBatchDownload: (List<VpnGateNode>) -> Unit,
     onCancel: () -> Unit,
     onTestDownload: (VpnGateNode) -> Unit,
     onPickAuto: () -> Unit,
@@ -1268,6 +1308,7 @@ private fun OpenVpnNodeSheet(
     var favoriteOnly by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var showBlocked by remember { mutableStateOf(false) }
+    var historyExpandedId by remember { mutableStateOf("") }
     var filterVersion by remember { mutableStateOf(0) }
     var minDownload by remember { mutableStateOf("") }
     var maxLatency by remember { mutableStateOf("") }
@@ -1294,6 +1335,7 @@ private fun OpenVpnNodeSheet(
         NodeQualityStore.rank(included, histories, qualityMetric)
     }
     val ranked = remember(filteredRanked) { filteredRanked.take(10) }
+    val canBatchDownload = !probing && !refreshing && ranked.isNotEmpty()
     val groups = remember(ranked) {
         ranked.groupBy { it.cc }.entries.sortedBy { e ->
             e.value.filter { it.hasProbe && it.handshakeOk && it.probeBps > 0 }.minOfOrNull { it.handshakeMs }
@@ -1335,7 +1377,7 @@ private fun OpenVpnNodeSheet(
                 enabled = canProbe,
                 contentPadding = PaddingValues(horizontal = 6.dp),
             ) {
-                Text(if (probing) tr(lang, "测速中", "Probing") else tr(lang, "一键测速", "Test all"))
+                Text(if (probing) tr(lang, "测速中", "Probing") else tr(lang, "测小批", "Test small batch"))
             }
             TextButton(
                 onClick = { onProbe("selected") },
@@ -1362,8 +1404,8 @@ private fun OpenVpnNodeSheet(
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                tr(lang, "官方 Score/Uptime 与实测握手/下载分开展示；握手/连接失败不是 IP 丢包，Packet loss：未知。长按节点实测下载。",
-                    "Official Score/Uptime are separate from measured handshake/download. Connection failures are not IP packet loss; packet loss: unknown. Long-press to test download."),
+                tr(lang, "官方 Score/Uptime 与真实实测分开；普通 Android 应用无法可靠发原始 ICMP，握手失败不等于丢包，故 ICMP 丢包保持未知。可实测当前排行前 3 名下载。",
+                    "Official metrics are separate from real probes. Regular Android apps cannot reliably send raw ICMP, and handshake failures are not packet loss, so ICMP loss stays unknown. Download-test the current top 3."),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp),
@@ -1382,6 +1424,10 @@ private fun OpenVpnNodeSheet(
             }
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = { autoTest = !autoTest }) { Text(if (autoTest) "自动测：开(30分/1节点)" else "自动测：关") }
+                TextButton(
+                    onClick = { onBatchDownload(ranked.take(3)) },
+                    enabled = canBatchDownload,
+                ) { Text("实测下载前 3") }
                 TextButton(onClick = { autoRefreshMinutes = when (autoRefreshMinutes) { 0 -> 15; 15 -> 60; else -> 0 } }) {
                     Text(if (autoRefreshMinutes == 0) "自动刷新：关" else "自动刷新：${autoRefreshMinutes}分")
                 }
@@ -1489,6 +1535,8 @@ private fun OpenVpnNodeSheet(
                                 lang = lang,
                                 selected = n.id == selectedNodeId,
                                 history = histories[n.id].orEmpty(),
+                                historyExpanded = historyExpandedId == n.id,
+                                onToggleHistory = { historyExpandedId = if (historyExpandedId == n.id) "" else n.id },
                                 onClick = { onPickNode(n, slotOf(nodes, n)) },
                                 onLongClick = { onTestDownload(n) },
                             )
@@ -1604,6 +1652,8 @@ private fun OpenVpnNodeSheet(
                                         lang = lang,
                                         selected = n.id == selectedNodeId,
                                         history = histories[n.id].orEmpty(),
+                                        historyExpanded = historyExpandedId == n.id,
+                                        onToggleHistory = { historyExpandedId = if (historyExpandedId == n.id) "" else n.id },
                                         onClick = { onPickNode(n, slot) },
                                         onLongClick = { onTestDownload(n) },
                                     )
@@ -1693,6 +1743,8 @@ private fun OpenVpnNodeRow(
     lang: String,
     selected: Boolean,
     history: List<NodeQualityStore.Sample>,
+    historyExpanded: Boolean = false,
+    onToggleHistory: () -> Unit = {},
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
 ) {
@@ -1768,6 +1820,34 @@ private fun OpenVpnNodeRow(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        TextButton(onClick = onToggleHistory, contentPadding = PaddingValues(0.dp)) {
+            Text(if (historyExpanded) "收起趋势" else "历史趋势 (${history.size})")
+        }
+        if (historyExpanded) NodeQualityTrend(history)
+    }
+}
+
+@Composable
+private fun NodeQualityTrend(history: List<NodeQualityStore.Sample>) {
+    if (history.isEmpty()) {
+        Text("暂无真实实测历史；ICMP 延迟/丢包未知", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    val stamp = remember { java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    Column(modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)) {
+        history.sortedByDescending { it.at }.forEach { sample ->
+            val measured = if (!sample.success) {
+                "握手失败 · 延迟未知 · 下载未知"
+            } else {
+                "握手 ${sample.handshakeMs.takeIf { it > 0 }?.let { "${it}ms" } ?: "未知"} · " +
+                    "下载 ${sample.downloadBps.takeIf { it > 0 }?.let { NodeSpeedStore.text(it) } ?: "未测"}"
+            }
+            Text(
+                "${stamp.format(java.util.Date(sample.at))} · $measured",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

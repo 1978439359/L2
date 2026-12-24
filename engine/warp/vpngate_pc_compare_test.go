@@ -91,7 +91,12 @@ func TestCompareWithPCCLassification(t *testing.T) {
 		})
 		// 电脑版的 UNCERTAIN 在手机端就是「未知」，两边语义一致；
 		// 它的标签是大写，统一成小写再比。
-		got := n.Class
+		// 此夹具只有 ip-api 输入，比较其独立来源 verdict；最终节点 Class
+		// 必须等 ipwho.is 第二源同意后才能由 verifyVPNGateSources 确认。
+		got := n.IPAPIVerdict
+		if got == "" {
+			got = "unknown"
+		}
 		pcNorm := strings.ToLower(pc)
 		if pcNorm == "uncertain" {
 			pcNorm = "unknown"

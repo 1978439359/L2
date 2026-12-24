@@ -4,13 +4,14 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
 // 一行真实的 VPN Gate CSV 形状（配置列是 base64 的 .ovpn）。
 func vpnGateLine(host, ip, cc, operator, cfg string) string {
 	b64 := base64.StdEncoding.EncodeToString([]byte(cfg))
-	return fmt.Sprintf("%s,%s,0,12,189218132,Japan,%s,3,10,20,30,,%s,,%s", host, ip, cc, operator, b64)
+	return fmt.Sprintf("%s,%s,321,12,189218132,Japan,%s,3,86400000,20,30,,%s,,%s", host, ip, cc, operator, b64)
 }
 
 func TestParseVPNGateCSV(t *testing.T) {
@@ -33,12 +34,31 @@ func TestParseVPNGateCSV(t *testing.T) {
 	if n.PingMS != 12 || n.SpeedBps != 189218132 {
 		t.Fatalf("自报指标错误: ping=%d speed=%d", n.PingMS, n.SpeedBps)
 	}
+	if n.OfficialScore != 321 || n.OfficialUptimeSeconds != 86400 || n.TotalUsers != 20 || n.TotalTraffic != 30 {
+		t.Fatalf("官方字段错误: score=%d uptime=%d users=%d traffic=%d", n.OfficialScore, n.OfficialUptimeSeconds, n.TotalUsers, n.TotalTraffic)
+	}
 	// public-vpn-* 是 VPN Gate 作者自己的机房 VPS（电脑版 CFnew 也按这个前缀排除）。
 	if n.Class != "datacenter" || n.ClassSource != "host" {
 		t.Fatalf("分类 = %s/%s，期望 datacenter/host", n.Class, n.ClassSource)
 	}
 	if n.Config == "" {
 		t.Fatal("配置原文没有保留（连接时要用）")
+	}
+}
+
+func TestParseVPNGateUptimeMillisToSeconds(t *testing.T) {
+	line := vpnGateLine("public-vpn-153", "219.100.37.109", "JP", "", sampleVPNGateConfig)
+	// Real API values are milliseconds; this sample is about 61 days, not 167 years.
+	line = strings.Replace(line, ",86400000,", ",5270753754,", 1)
+	nodes := ParseVPNGateCSV(line)
+	if len(nodes) != 1 {
+		t.Fatalf("parsed %d nodes, want 1", len(nodes))
+	}
+	if got, want := nodes[0].OfficialUptimeSeconds, int64(5270753); got != want {
+		t.Fatalf("official uptime = %d seconds, want %d", got, want)
+	}
+	if got, want := nodes[0].SpeedBps, 189218132; got != want {
+		t.Fatalf("official Speed = %d bit/s, want raw API value %d", got, want)
 	}
 }
 
@@ -69,25 +89,67 @@ func TestEnrichClassify(t *testing.T) {
 			want: "datacenter",
 		},
 		{
-			// 0.2.43 起界面只保留家宽/机房两类：没有强证据时按 ASN 二分，
-			// 非云厂商 ASN 归住宅（见 heuristicClass），不再返回 unknown。
+			// 没有强证据时不能用单源 heuristic 猜成家宽。
 			name: "证据不足",
 			r:    ipAPIResult{Status: "success", ISP: "Some LLC", AS: "AS64500 Some LLC"},
-			want: "residential",
+			want: "",
 		},
-		{
-			// 证据冲突时「家宽」标签的误判代价更大，明确判机房。
-			name: "机房与住宅冲突",
-			r:    ipAPIResult{Status: "success", ISP: "SoftBank", AS: "AS17676 SoftBank", Hosting: true},
-			want: "datacenter",
-		},
+			{
+				// 证据冲突时「家宽」标签的误判代价更大，明确判机房。
+				name: "机房与住宅冲突",
+				r:    ipAPIResult{Status: "success", ISP: "SoftBank", AS: "AS17676 SoftBank", Hosting: true},
+				want: "conflict",
+			},
 	}
 	for _, c := range cases {
 		n := VPNGateNode{}
 		enrichClassify(&n, c.r)
-		if n.Class != c.want {
-			t.Errorf("%s: class = %q，期望 %q（isp=%s as=%s）", c.name, n.Class, c.want, n.ISP, n.AS)
+		if n.IPAPIVerdict != c.want || n.Class != "unknown" {
+			t.Errorf("%s: ip-api verdict=%q class=%q，期望 verdict=%q 且未双源验证时 class=unknown", c.name, n.IPAPIVerdict, n.Class, c.want)
 		}
+	}
+}
+
+func TestVerifyVPNGateSourcesRequiresAgreement(t *testing.T) {
+	tests := []struct {
+		name, api, who, wantClass, wantEvidence string
+		apiSeen, whoSeen                        bool
+	}{
+		{name: "双源一致", api: "residential", who: "residential", apiSeen: true, whoSeen: true, wantClass: "residential", wantEvidence: "verified"},
+		{name: "双源冲突", api: "residential", who: "datacenter", apiSeen: true, whoSeen: true, wantClass: "unknown", wantEvidence: "conflict"},
+		{name: "单源返回", api: "datacenter", apiSeen: true, wantClass: "unknown", wantEvidence: "single-source"},
+		{name: "两源无明确类型", apiSeen: true, whoSeen: true, wantClass: "unknown", wantEvidence: "insufficient-evidence"},
+		{name: "无源", wantClass: "unknown", wantEvidence: "no-evidence"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := VPNGateNode{IPAPISeen: tt.apiSeen, IPWhoSeen: tt.whoSeen, IPAPIVerdict: tt.api, IPWhoVerdict: tt.who}
+			verifyVPNGateSources(&n)
+			if n.Class != tt.wantClass || n.ClassEvidence != tt.wantEvidence {
+				t.Fatalf("got class=%s evidence=%s; want %s/%s", n.Class, n.ClassEvidence, tt.wantClass, tt.wantEvidence)
+			}
+		})
+	}
+}
+
+func TestVerifyVPNGateSourcesRejectsEvidenceMismatch(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*VPNGateNode)
+	}{
+		{"ASN mismatch", func(n *VPNGateNode) { n.IPAPIAS = "AS4766 KT"; n.IPWhoASN = 1234 }},
+		{"hosting mismatch", func(n *VPNGateNode) { n.IPAPIHosting = true }},
+		{"proxy mismatch", func(n *VPNGateNode) { n.IPAPIProxy = true }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := VPNGateNode{IPAPISeen: true, IPWhoSeen: true, IPAPIVerdict: "residential", IPWhoVerdict: "residential"}
+			tt.set(&n)
+			verifyVPNGateSources(&n)
+			if n.Class != "unknown" || n.ClassEvidence != "conflict" {
+				t.Fatalf("mismatched source evidence must be unknown/conflict, got %s/%s", n.Class, n.ClassEvidence)
+			}
+		})
 	}
 }
 

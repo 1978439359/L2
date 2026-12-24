@@ -16,7 +16,6 @@ package warp
 // 证据（ip-api 不返回 PTR），未知比例会略高，但不会把机房当住宅。
 
 import (
-	"sync/atomic"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -34,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -60,16 +60,41 @@ type VPNGateNode struct {
 	CC       string `json:"cc"`
 	Country  string `json:"country"`
 	Operator string `json:"operator"`
-	// PingMS/SpeedBps 是节点自报值，仅作展示参考（见文件头）。
+	// PingMS/SpeedBps 是节点自报值，仅作展示参考（见文件头）。SpeedBps 使用 bit/s，
+	// 与实测的 byte/s 吞吐严格区分。
 	PingMS   int `json:"pingMS"`
 	SpeedBps int `json:"speedBps"`
 	Sessions int `json:"sessions"`
+	// OfficialScore/TotalUsers/TotalTraffic 是官方自报字段；Uptime（CSV 毫秒）已转成秒。
+	// 这些不是实测数据；保留 optional JSON 键以兼容旧节点缓存。
+	OfficialScore         int   `json:"officialScore,omitempty"`
+	OfficialUptimeSeconds int64 `json:"officialUptimeSeconds,omitempty"`
+	TotalUsers            int   `json:"totalUsers,omitempty"`
+	TotalTraffic          int64 `json:"totalTraffic,omitempty"`
 	// LatencyMS 是实测 TCP 握手耗时；0 = 未测（UDP 节点或探测失败）。
 	LatencyMS int `json:"latencyMS"`
 	// Class 是分类结果：residential / datacenter / unknown。
 	Class string `json:"class"`
-	// ClassSource 说明这个分类是怎么来的：host / ipapi / none。
+	// ClassSource 说明确定标签的来源；待验证节点使用 pending。
 	ClassSource string `json:"classSource"`
+	// 两个免费的独立数据源分别留证；Class 只有两边均有可判定证据且结论一致时才确定。
+	IPAPISeen     bool   `json:"ipApiSeen,omitempty"`
+	IPWhoSeen     bool   `json:"ipWhoSeen,omitempty"`
+	IPAPIVerdict  string `json:"ipApiVerdict,omitempty"`
+	IPWhoVerdict  string `json:"ipWhoVerdict,omitempty"`
+	ClassEvidence string `json:"classEvidence,omitempty"`
+	IPAPIISP      string `json:"ipApiIsp,omitempty"`
+	IPAPIAS       string `json:"ipApiAs,omitempty"`
+	IPAPIHosting  bool   `json:"ipApiHosting,omitempty"`
+	IPAPIProxy    bool   `json:"ipApiProxy,omitempty"`
+	IPAPIMobile   bool   `json:"ipApiMobile,omitempty"`
+	IPWhoISP      string `json:"ipWhoIsp,omitempty"`
+	IPWhoASN      int    `json:"ipWhoAsn,omitempty"`
+	IPWhoType     string `json:"ipWhoType,omitempty"`
+	IPWhoHosting  bool   `json:"ipWhoHosting,omitempty"`
+	IPWhoVPN      bool   `json:"ipWhoVpn,omitempty"`
+	IPWhoProxy    bool   `json:"ipWhoProxy,omitempty"`
+	IPWhoTor      bool   `json:"ipWhoTor,omitempty"`
 	// Shared 表示 ip-api 把它标成了 proxy/VPN（电脑版审计里 6/6 家宽节点
 	// 都命中 PacketStream 共享代理，所以这个标记要展示，但不能据此隐藏节点）。
 	Shared bool `json:"shared"`
@@ -143,9 +168,16 @@ func ParseVPNGateCSV(text string) []VPNGateNode {
 			CC:       strings.ToUpper(strings.TrimSpace(rec[6])),
 			Operator: strings.TrimSpace(rec[12]),
 		}
+		n.OfficialScore, _ = strconv.Atoi(strings.TrimSpace(rec[2]))
 		n.PingMS, _ = strconv.Atoi(strings.TrimSpace(rec[3]))
 		n.SpeedBps, _ = strconv.Atoi(strings.TrimSpace(rec[4]))
 		n.Sessions, _ = strconv.Atoi(strings.TrimSpace(rec[7]))
+		// VPN Gate CSV Uptime 为毫秒。统一转换成秒，避免按原值显示出数百年的在线时长。
+		if uptimeMS, err := strconv.ParseInt(strings.TrimSpace(rec[8]), 10, 64); err == nil && uptimeMS > 0 {
+			n.OfficialUptimeSeconds = uptimeMS / 1000
+		}
+		n.TotalUsers, _ = strconv.Atoi(strings.TrimSpace(rec[9]))
+		n.TotalTraffic, _ = strconv.ParseInt(strings.TrimSpace(rec[10]), 10, 64)
 
 		raw := strings.TrimSpace(rec[14])
 		if raw == "" {
@@ -171,6 +203,7 @@ func ParseVPNGateCSV(text string) []VPNGateNode {
 		}
 		n.ID = strings.ToLower(fmt.Sprintf("%s-%s-%d", n.CC, n.IP, n.Port))
 		n.Class, n.ClassSource, n.Shared, n.ISP, n.AS = classifyVPNGate(n)
+		n.ClassEvidence = "pending"
 		out = append(out, n)
 		if len(out) >= vpnGateMaxNodes {
 			break
@@ -242,6 +275,9 @@ func enrichClassify(n *VPNGateNode, r ipAPIResult) {
 	if r.Status != "success" {
 		return
 	}
+	n.IPAPISeen = true
+	n.IPAPIHosting, n.IPAPIProxy, n.IPAPIMobile = r.Hosting, r.Proxy, r.Mobile
+	n.IPAPIISP, n.IPAPIAS = strings.TrimSpace(r.ISP), strings.TrimSpace(r.AS)
 	n.ISP = strings.TrimSpace(r.ISP)
 	n.AS = strings.TrimSpace(r.AS)
 	if n.ISP == "" {
@@ -257,8 +293,10 @@ func enrichClassify(n *VPNGateNode, r ipAPIResult) {
 	if containsAny(blob, dcKeywords) {
 		dcGroups++
 	}
-	if asn := parseASN(r.AS); asn > 0 && hardDCASN[asn] {
-		n.Class, n.ClassSource, n.Shared = "datacenter", "ipapi", r.Proxy
+	if hardDCASN[parseASN(r.AS)] {
+		n.IPAPIVerdict = "datacenter"
+		n.Class = "unknown"
+		n.ClassEvidence = "single-source"
 		return
 	}
 
@@ -271,34 +309,16 @@ func enrichClassify(n *VPNGateNode, r ipAPIResult) {
 	// 家宽，而电脑版判的是「不确定」。宁可显示未知，也不能把商业线路说成家宽。
 	brandHit := containsAny(blob, residentialBrands)
 	residential := brandHit || r.Mobile
-	if dcGroups >= 2 || (dcGroups >= 1 && !residential) {
-		n.Class, n.ClassSource = "datacenter", "ipapi"
-		return
+	if dcGroups > 0 && residential {
+		n.IPAPIVerdict = "conflict"
+	} else if dcGroups > 0 {
+		n.IPAPIVerdict = "datacenter"
+	} else if residential {
+		n.IPAPIVerdict = "residential"
 	}
-	if dcGroups >= 1 && residential {
-		// 证据冲突：宁可判机房 —— 「家宽」这个标签会让用户以为线路更好，
-		// 误标的代价比把机房标成机房大。
-		n.Class, n.ClassSource = "datacenter", "ipapi"
-		return
-	}
-	if residential {
-		n.Class, n.ClassSource = "residential", "ipapi"
-		return
-	}
-	// 没有任何强证据：按 ASN/关键词二分，**不再留「未分类」**（用户要求界面上
-	// 只有家宽/机房两类）。
-	n.Class, n.ClassSource = heuristicClass(r.AS, blob), "ipapi+heur"
-}
-
-// heuristicClass 在两个数据源都给不出强证据时做二选一。
-//
-// 命中云厂商 ASN 或机房关键词 → 机房；否则按家宽处理：VPN Gate 的节点绝大多数
-// 是住宅/小 ISP 接入，非云厂商 ASN 的公网地址基本都在 ISP 网里。
-func heuristicClass(asnStr, blob string) string {
-	if hardDCASN[parseASN(asnStr)] || containsAny(blob, dcKeywords) {
-		return "datacenter"
-	}
-	return "residential"
+	// 单一来源只展示其证据状态，不把该来源的推断写成确定 IP 类型。
+	n.Class, n.ClassSource = "unknown", "pending"
+	n.ClassEvidence = "single-source"
 }
 
 func parseASN(s string) int {
@@ -486,7 +506,7 @@ func enrichWithIPWhois(ctx context.Context, client *http.Client, nodes []VPNGate
 			mu.Lock()
 			defer mu.Unlock()
 			applyIPWho(&nodes[i], r)
-			if nodes[i].Class != "unknown" {
+			if nodes[i].IPWhoSeen {
 				got++
 			}
 		}()
@@ -501,6 +521,7 @@ func enrichWithIPWhois(ctx context.Context, client *http.Client, nodes []VPNGate
 // type=isp 是「居民/企业宽带接入」的直接证据，判家宽；business/education 这类
 // 既不是托管也不确定是家宽的，保持未知 —— 用户要的是「别乱说」。
 func applyIPWho(n *VPNGateNode, r ipWhoResult) {
+	n.IPWhoSeen = true
 	isp := strings.TrimSpace(r.Connection.ISP)
 	if isp == "" {
 		isp = strings.TrimSpace(r.Connection.Org)
@@ -508,19 +529,44 @@ func applyIPWho(n *VPNGateNode, r ipWhoResult) {
 	if isp != "" && n.ISP == "" {
 		n.ISP = isp
 	}
+	n.IPWhoISP, n.IPWhoASN, n.IPWhoType = isp, r.Connection.ASN, strings.TrimSpace(r.Type)
+	n.IPWhoHosting, n.IPWhoVPN, n.IPWhoProxy, n.IPWhoTor = r.Security.Hosting || strings.EqualFold(r.Type, "hosting"), r.Security.VPN, r.Security.Proxy, r.Security.Tor
 	if r.Security.Proxy || r.Security.VPN || r.Security.Tor {
 		n.Shared = true
 	}
 	switch {
 	case r.Security.Hosting || strings.EqualFold(r.Type, "hosting"):
-		n.Class, n.ClassSource = "datacenter", "ipwho"
-	case strings.EqualFold(r.Type, "isp") && n.Class == "unknown":
-		n.Class, n.ClassSource = "residential", "ipwho"
-	case n.Class == "unknown" || n.Class == "":
-		// 两个源都没有明确结论：走启发式二分，保证界面上不再出现「未分类」。
-		blob := strings.ToLower(isp + " " + r.Connection.Org)
-		n.Class = heuristicClass(strconv.Itoa(r.Connection.ASN), blob)
-		n.ClassSource = "ipwho+heur"
+		n.IPWhoVerdict = "datacenter"
+	case strings.EqualFold(r.Type, "isp"):
+		n.IPWhoVerdict = "residential"
+	}
+	n.Class, n.ClassSource = "unknown", "pending"
+	n.ClassEvidence = "single-source"
+}
+
+// verifyVPNGateSources requires two independent, usable, non-conflicting source verdicts.
+func verifyVPNGateSources(n *VPNGateNode) {
+	n.Class = "unknown"
+	n.ClassSource = "pending"
+	asnMismatch := parseASN(n.IPAPIAS) > 0 && n.IPWhoASN > 0 && parseASN(n.IPAPIAS) != n.IPWhoASN
+	hostingMismatch := n.IPAPIHosting != n.IPWhoHosting
+	riskAPI, riskWho := n.IPAPIProxy, n.IPWhoProxy || n.IPWhoVPN || n.IPWhoTor
+	proxyMismatch := riskAPI != riskWho
+	switch {
+	case n.IPAPISeen && n.IPWhoSeen && (asnMismatch || hostingMismatch || proxyMismatch):
+		n.ClassEvidence = "conflict"
+	case n.IPAPISeen && n.IPWhoSeen && (n.IPAPIVerdict == "residential" || n.IPAPIVerdict == "datacenter") && n.IPAPIVerdict == n.IPWhoVerdict:
+		n.Class = n.IPAPIVerdict
+		n.ClassSource = "ip-api+ipwho.is"
+		n.ClassEvidence = "verified"
+	case n.IPAPISeen && n.IPWhoSeen && (n.IPAPIVerdict == "conflict" || n.IPWhoVerdict == "conflict" || (n.IPAPIVerdict != "" && n.IPWhoVerdict != "" && n.IPAPIVerdict != n.IPWhoVerdict)):
+		n.ClassEvidence = "conflict"
+	case n.IPAPISeen && n.IPWhoSeen:
+		n.ClassEvidence = "insufficient-evidence"
+	case n.IPAPISeen || n.IPWhoSeen:
+		n.ClassEvidence = "single-source"
+	default:
+		n.ClassEvidence = "no-evidence"
 	}
 }
 
@@ -649,12 +695,15 @@ func FetchVPNGate(ctx context.Context, o VPNGateFetchOptions) ([]VPNGateNode, er
 	o.report(fmt.Sprintf("节点去重合并：本次新抓 %d 个（主源 %d + 镜像 %d + Riseup %d），复用近 12h 缓存 %d 个，合计 %d 个（%d 个国家）",
 		liveUnique, len(primaryNodes), len(mirrorNodes), len(riseupNodes), cacheKept, len(nodes), countCountries(nodes)))
 
-	// 只对尚未有非启发式分类结论的节点做 IP 补证，避免历史缓存节点反复耗尽 ip-api / ipwho.is 额度。
+	// 每次刷新都以两个独立免费源复核去重后的 IP。缓存中的旧分类不能冒充本轮双源证据。
 	needEnrich := make([]VPNGateNode, 0, len(nodes))
 	seenNeed := make(map[string]bool)
 	for i := range nodes {
-		if (nodes[i].Class == "" || nodes[i].Class == "unknown") && !seenNeed[nodes[i].IP] {
+		nodes[i].Class, nodes[i].ClassSource, nodes[i].ClassEvidence = "unknown", "pending", "no-evidence"
+		if nodes[i].IP != "" && !seenNeed[nodes[i].IP] {
 			seenNeed[nodes[i].IP] = true
+			nodes[i].IPAPISeen, nodes[i].IPWhoSeen = false, false
+			nodes[i].IPAPIVerdict, nodes[i].IPWhoVerdict = "", ""
 			needEnrich = append(needEnrich, nodes[i])
 		}
 	}
@@ -663,36 +712,36 @@ func FetchVPNGate(ctx context.Context, o VPNGateFetchOptions) ([]VPNGateNode, er
 		n, err := enrichWithIPAPI(enrichCtx, client, needEnrich)
 		enrichCancel()
 		if err != nil {
-			o.report(fmt.Sprintf("节点分类补证只完成 %d 个（%v）；其余继续第二源/启发式判定", n, err))
+			o.report(fmt.Sprintf("ip-api 第一数据源只返回 %d 个 IP（%v）；未验证项保持未知", n, err))
 		} else {
-			o.report(fmt.Sprintf("节点分类补证完成 %d 个 IP", n))
+			o.report(fmt.Sprintf("ip-api 第一数据源返回 %d 个 IP", n))
 		}
-
-		unknown := 0
-		for i := range needEnrich {
-			if needEnrich[i].Class == "unknown" || needEnrich[i].Class == "" {
-				unknown++
-			}
-		}
-		if unknown > 0 {
-			whoCtx, whoCancel := context.WithTimeout(ctx, 25*time.Second)
-			m := enrichWithIPWhois(whoCtx, client, needEnrich)
-			whoCancel()
-			if m > 0 {
-				o.report(fmt.Sprintf("第二数据源（ipwho.is）复核了 %d 个节点，交叉验证后仍有 %d 个无强证据", m, unknown))
-			} else {
-				o.report(fmt.Sprintf("第二数据源（ipwho.is）没有响应，%d 个节点将按 ASN 启发式二分", unknown))
-			}
+		whoCtx, whoCancel := context.WithTimeout(ctx, 25*time.Second)
+		whoCount := enrichWithIPWhois(whoCtx, client, needEnrich)
+		whoCancel()
+		if whoCount > 0 {
+			o.report(fmt.Sprintf("ipwho.is 第二数据源返回 %d 个 IP；单源/冲突/无证据均保持未知", whoCount))
+		} else {
+			o.report("ipwho.is 第二数据源无响应；相关类型保持未知")
 		}
 
 		byIP := make(map[string]VPNGateNode, len(needEnrich))
 		for _, en := range needEnrich {
+			verifyVPNGateSources(&en)
 			byIP[en.IP] = en
 		}
 		for i := range nodes {
-			if en, ok := byIP[nodes[i].IP]; ok && en.Class != "" && en.Class != "unknown" {
+			if en, ok := byIP[nodes[i].IP]; ok {
 				nodes[i].Class = en.Class
 				nodes[i].ClassSource = en.ClassSource
+				nodes[i].ClassEvidence = en.ClassEvidence
+				nodes[i].IPAPISeen, nodes[i].IPWhoSeen = en.IPAPISeen, en.IPWhoSeen
+				nodes[i].IPAPIVerdict, nodes[i].IPWhoVerdict = en.IPAPIVerdict, en.IPWhoVerdict
+				nodes[i].IPAPIISP, nodes[i].IPAPIAS = en.IPAPIISP, en.IPAPIAS
+				nodes[i].IPAPIHosting, nodes[i].IPAPIProxy, nodes[i].IPAPIMobile = en.IPAPIHosting, en.IPAPIProxy, en.IPAPIMobile
+				nodes[i].IPWhoISP, nodes[i].IPWhoASN = en.IPWhoISP, en.IPWhoASN
+				nodes[i].IPWhoType = en.IPWhoType
+				nodes[i].IPWhoHosting, nodes[i].IPWhoVPN, nodes[i].IPWhoProxy, nodes[i].IPWhoTor = en.IPWhoHosting, en.IPWhoVPN, en.IPWhoProxy, en.IPWhoTor
 				nodes[i].Shared = en.Shared
 				if en.ISP != "" {
 					nodes[i].ISP = en.ISP
@@ -702,21 +751,6 @@ func FetchVPNGate(ctx context.Context, o VPNGateFetchOptions) ([]VPNGateNode, er
 				}
 			}
 		}
-	}
-
-	// 收尾：**不允许出现「未分类」**。两源都没给出强证据的，按云厂商 ASN /
-	// 机房关键词二分（家宽 ↔ 机房），界面上只有两类。
-	heur := 0
-	for i := range nodes {
-		if nodes[i].Class == "" || nodes[i].Class == "unknown" {
-			blob := strings.ToLower(nodes[i].ISP + " " + nodes[i].AS)
-			nodes[i].Class = heuristicClass(nodes[i].AS, blob)
-			nodes[i].ClassSource = "heur"
-			heur++
-		}
-	}
-	if heur > 0 {
-		o.report(fmt.Sprintf("按 ASN 启发式把 %d 个节点二分（家宽/机房），不留未分类", heur))
 	}
 
 	// 实测 TCP 延迟（只对 tcp 节点；udp 节点保留自报 ping）。
@@ -782,10 +816,11 @@ func buildFetchHTTPClient(stack *ipStack, activeSocks, subSocks string, timeout 
 // fetchVPNGateTextWithFallback 返回 CSV、临时会话以及（可选的）复用的本地 SOCKS。
 //
 // 绝不在未连隧道时尝试直连 vpngate.net（国内网络必超时）：
-//   ① 订阅模式：严格走 UnderlaySocks（不建 WARP）。
-//   ② 已处于 WARP 连接态：若已有本地 SOCKS 或进程在系统 VPN tun 内，优先直接复用现有隧道，
-//      避免在已有会话上再叠第二条同账号 WARP 撞车。
-//   ③ 未连接：起一条临时 WARP netstack（支持 awg→wg→masque→masque-h2 回退，最多换 3 次端点）。
+//
+//	① 订阅模式：严格走 UnderlaySocks（不建 WARP）。
+//	② 已处于 WARP 连接态：若已有本地 SOCKS 或进程在系统 VPN tun 内，优先直接复用现有隧道，
+//	   避免在已有会话上再叠第二条同账号 WARP 撞车。
+//	③ 未连接：起一条临时 WARP netstack（支持 awg→wg→masque→masque-h2 回退，最多换 3 次端点）。
 func fetchVPNGateTextWithFallback(ctx context.Context, o VPNGateFetchOptions) (string, *Session, string, error) {
 	if strings.TrimSpace(o.UnderlaySocks) != "" {
 		o.report("经订阅节点抓取 VPN Gate（不建 WARP）…")

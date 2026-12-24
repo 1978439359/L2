@@ -296,7 +296,7 @@ func (b *warpBackend) RefreshVPNGateNodes(ctx context.Context, subMode bool, rep
 
 	fetch := func() ([]warp.VPNGateNode, error) {
 		return warp.FetchVPNGate(ctx, warp.VPNGateFetchOptions{
-			UnderlayProto:    "awg",
+			UnderlayProto:      "awg",
 			UnderlayPrefer:     b.preferEndpoint("awg"),
 			UnderlayPreferList: b.loadVerified("awg", 8),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
@@ -516,11 +516,11 @@ func (b *warpBackend) connectOpenVPN(
 		tried++
 		report(fmt.Sprintf("尝试 OpenVPN 节点 %s（第 %d/%d 个）", id, tried, min(len(ids), openvpnMaxTries)))
 		sess, err := warp.DialOpenVPN(ctx, warp.OpenVPNOptions{
-			Config:           cfg,
-			Label:            id,
-			UnderlayProto:    req.Proto,
-			UnderlayEndpoint: req.Endpoint,
-			UnderlayPrefer:   prefer,
+			Config:             cfg,
+			Label:              id,
+			UnderlayProto:      req.Proto,
+			UnderlayEndpoint:   req.Endpoint,
+			UnderlayPrefer:     prefer,
 			UnderlayPreferList: preferList,
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(req.Proto, endpoint, bps)
@@ -856,8 +856,8 @@ func (b *warpBackend) testOpenVPNNodesL(
 	} else {
 		report(fmt.Sprintf("准备测 %d 个节点的真实握手（先建一条 WARP 上游，随后复用）…", len(order)))
 		under, err = warp.OpenUnderlayWithFallback(ctx, warp.OpenVPNOptions{
-			UnderlayProto:    proto,
-			UnderlayPrefer:   b.preferEndpoint(proto),
+			UnderlayProto:      proto,
+			UnderlayPrefer:     b.preferEndpoint(proto),
 			UnderlayPreferList: b.loadVerified(proto, 8),
 			UnderlayOnVerified: func(endpoint string, bps int64) {
 				b.rememberVerified(proto, endpoint, bps)
@@ -876,20 +876,20 @@ func (b *warpBackend) testOpenVPNNodesL(
 	}
 	defer under.Close()
 
-	// 并发 8、单节点 12s（2026-11-25 真机调回 12s）：
-	//
-	// 上一版压到 7s 是为了缩短总时长，代价是**成片误杀**——那天 7 个节点里
-	// 5 个的失败原因是 `read hard reset response after 6 retransmits:
-	// context deadline exceeded`，也就是「传输层还在重传、时间到了被我们掐掉」，
-	// 而唯一成功的那个握手用了 4516ms（离 7s 只差 2.5s）。用户的原话是
-	// 「不允许误杀节点」，所以宁可总时长多一点：
-	//   8 个 worker × 12s → 7 个节点约 12s、96 个节点约 2.5 分钟（只有全部
-	//   节点都超时才这么慢；能握手的几秒就返回）。
-	const probeTimeout = 12 * time.Second
-	// 并发 8：每个节点是「握手 + 2s 测速」，98 个最坏约 98×(10+2)/8 ≈ 2.5 分钟。
+	// 质量探测的 worker 与单节点超时来自 Android 设置；这里仍二次夹紧，
+	// 避免旧客户端/意外值触发过高并发或无界等待。
+	probeTimeoutSeconds := int(lQualityTimeout.Load())
+	if probeTimeoutSeconds < 5 || probeTimeoutSeconds > 60 {
+		probeTimeoutSeconds = 20
+	}
+	probeTimeout := time.Duration(probeTimeoutSeconds) * time.Second
+	speedBudget := probeTimeout
 	workers := int(lQualityWorkers.Load())
 	if workers <= 0 {
-		workers = 16
+		workers = 2
+	}
+	if workers > 8 {
+		workers = 8
 	}
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -918,11 +918,13 @@ dispatch:
 			// 握手 + 真下载：只测握手的话，界面上「3341ms」这种数字看不出
 			// 「能握手但只有几 KB/s」的节点，而那正是用户最需要筛掉的。
 			//
-			// 预算 12s 是**整次测速**（每条流各自 TCP+TLS+首字节，然后预热 0.8s +
+			// 每节点预算由设置决定（默认 20s），包括握手及下载阶段；下载还有
+			// 同步的整体截止时间和每条流字节数上限。
+			// 每条流先完成 TCP+TLS+首字节，再预热 0.8s +
 			// 采样 2s）。2026-11-09 起测速改成「4 条并发流 + 稳态窗口」，与
 			// speedtest 同口径：单流在跨境链路上只能测到真实值的几十分之一
 			//（真机：日本家宽节点单流 70 KB/s，speedtest 实测 17 Mbps）。
-			// 时间从这个预算里出，所以给 12s；测速本身还有并发槽位
+			// 时间从这个预算里出；测速本身还有并发槽位
 			//（见 warp.measureThroughOpenVPN）。
 			started := time.Now()
 			var d time.Duration
@@ -949,9 +951,9 @@ dispatch:
 			case !withSpeed:
 				d, perr = warp.ProbeOpenVPNHandshake(ctx, under, cfg, probeTimeout)
 			case frontSocks != "":
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(ctx, frontSocks, cfg, probeTimeout, 12*time.Second)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(ctx, frontSocks, cfg, probeTimeout, speedBudget)
 			default:
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(ctx, under, cfg, probeTimeout, 12*time.Second)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(ctx, under, cfg, probeTimeout, speedBudget)
 			}
 			if b.isCurrentEgress(id) {
 				report(fmt.Sprintf(
@@ -2256,14 +2258,14 @@ func (b *warpBackend) connectPsiphon(
 	}
 
 	sess, err := warp.DialPsiphon(ctx, warp.PsiphonOptions{
-		ClientConfigJSON: clientConfig,
-		DNS:              dns,
-		EgressRegion:     region,
-		DataDir:          filepath.Join(b.workDir, "psiphon"),
-		TunFD:            tunFD,
-		UnderlayProto:    req.Proto,
-		UnderlayEndpoint: req.Endpoint,
-		UnderlayPrefer:   b.preferEndpoint(req.Proto),
+		ClientConfigJSON:   clientConfig,
+		DNS:                dns,
+		EgressRegion:       region,
+		DataDir:            filepath.Join(b.workDir, "psiphon"),
+		TunFD:              tunFD,
+		UnderlayProto:      req.Proto,
+		UnderlayEndpoint:   req.Endpoint,
+		UnderlayPrefer:     b.preferEndpoint(req.Proto),
 		UnderlayPreferList: b.loadVerified(req.Proto, 8),
 		UnderlayOnVerified: func(endpoint string, bps int64) {
 			b.rememberVerified(req.Proto, endpoint, bps)
@@ -4504,8 +4506,8 @@ func (b *warpBackend) Connect(ctx context.Context, req Request, report func(stri
 		// 于是取「第一个握手成功」的。KnownBps 让上一轮量到的速度能复用，
 		// SpeedTries=2 让本次能真比两个端点。
 		KnownBps: b.loadVerifiedBps(req.Proto, 8),
-		IPv6:   req.IPv6,
-		Sample: 2, // 14 个 /24 × 2 = 28 个候选
+		IPv6:     req.IPv6,
+		Sample:   2, // 14 个 /24 × 2 = 28 个候选
 		// 单次尝试短一点，才能在被墙的端口上快速换下一个；具体值来自设置。
 		HandshakeTimeout: handshake,
 		VerifyTimeout:    8 * time.Second,

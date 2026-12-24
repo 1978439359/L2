@@ -17,8 +17,9 @@ import (
 var (
 	lImportedMu sync.RWMutex
 	lImported   = map[string]string{}
-	// lQualityWorkers 是「连接质量」握手测速的并发数（默认 16）。
-	lQualityWorkers = func() *atomic.Int32 { v := new(atomic.Int32); v.Store(16); return v }()
+	// 质量测速并发与超时使用原子值：UI 可在长任务之间调整，读取时不需全局锁。
+	lQualityWorkers = func() *atomic.Int32 { v := new(atomic.Int32); v.Store(2); return v }()
+	lQualityTimeout = func() *atomic.Int32 { v := new(atomic.Int32); v.Store(20); return v }()
 )
 
 func lImportedConfig(id string) string {
@@ -66,20 +67,35 @@ func (e *Engine) SetImportedOVPN(jsonText string) string {
 	return fmt.Sprintf("ok:%d", len(m))
 }
 
-// SetProbeTuning 设置两段式测速的并发：refresh = 节点刷新时 TCP 延迟阶段（默认 24），
-// quality = 握手测速阶段（默认 16）。范围 1–64。
+// SetProbeTuning 设置两段式测速的并发：refresh = 节点刷新时 TCP 拨号阶段（默认 4，范围 1–16），
+// quality = OpenVPN 握手/质量测速阶段（默认 2，范围 1–8）。
 func (e *Engine) SetProbeTuning(refresh, quality int) {
-	clamp := func(v, def int) int32 {
+	clamp := func(v, def, max int) int32 {
 		if v <= 0 {
 			return int32(def)
 		}
-		if v > 64 {
-			return 64
+		if v > max {
+			return int32(max)
 		}
 		return int32(v)
 	}
-	warp.LatencyConcurrency.Store(clamp(refresh, 24))
-	lQualityWorkers.Store(clamp(quality, 16))
+	warp.LatencyConcurrency.Store(clamp(refresh, 4, 16))
+	lQualityWorkers.Store(clamp(quality, 2, 8))
+}
+
+// SetQualityProbeTimeout 设置每节点 OpenVPN 握手/下载测试超时，范围 5–60 秒。
+// 测速下载本身还受同一时限与流量上限约束；超时不表示节点丢包。
+func (e *Engine) SetQualityProbeTimeout(seconds int) {
+	if seconds <= 0 {
+		seconds = 20
+	}
+	if seconds < 5 {
+		seconds = 5
+	}
+	if seconds > 60 {
+		seconds = 60
+	}
+	lQualityTimeout.Store(int32(seconds))
 }
 
 // raceNativeOpenVPNEgress 让首选 + 备选中继**同时**预热（每个出口独立调用控制器的

@@ -28,7 +28,7 @@ func TestLongTasksResetTransientBeforeUnderlay(t *testing.T) {
 	entries := []string{
 		"func (b *warpBackend) connectPsiphon(",
 		"func (b *warpBackend) RefreshVPNGateNodes(",
-		"func (b *warpBackend) TestOpenVPNNodes(",
+		"func (b *warpBackend) testOpenVPNNodesL(",
 		"func (b *warpBackend) ProbePsiphonRegions(",
 	}
 	for _, sig := range entries {

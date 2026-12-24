@@ -718,7 +718,8 @@ func (e *Engine) TestOpenVPNNodes(idsCSV string, subMode bool) string {
 	return e.TestOpenVPNNodesEx(idsCSV, subMode, true)
 }
 
-// TestOpenVPNNodesEx（L）：withSpeed=false 只握手（批量测速），true 握手 + 下载（单节点点按）。
+// TestOpenVPNNodesEx（L）：withSpeed=false 只握手；true 握手 + 下载。
+// 为避免对 VPN Gate 公网节点造成大量下载请求，任一下载实测调用最多处理 3 个节点。
 func (e *Engine) TestOpenVPNNodesEx(idsCSV string, subMode, withSpeed bool) string {
 	wb := e.warpBackendOf()
 	if wb == nil {
@@ -728,12 +729,25 @@ func (e *Engine) TestOpenVPNNodesEx(idsCSV string, subMode, withSpeed bool) stri
 	if len(ids) == 0 {
 		return `{"ok":false,"error":"没有要测试的节点"}`
 	}
-	// 预算按节点数算，不能拍一个固定值：
-	//   上游最多 120s + 每节点最坏 22s（握手 10s + 测速 12s）/ 8 并发 + 2 分钟余量。
+	ids = limitOpenVPNProbeIDs(ids, withSpeed)
+	// 预算按用户超时、实际并发和节点数算，不能拍固定值。下载测速在单节点
+	// 层面另有字节上限和独立整体截止时间；这里给共享上游准备及收尾留出余量。
 	// 0.2.60 曾把这里压成固定 4 分钟，结果 38 个节点勉强、97 个节点必然被掐断，
 	// 用户看到的就是「为什么停止，还有很多没完成」。全量 97 个约 8.5 分钟。
 	// 「不卡死」靠的是每节点进度日志 + 随时可停止，不是靠缩短预算。
-	timeout := 120*time.Second + time.Duration(len(ids))*22*time.Second/8 + 2*time.Minute
+	perStage := int(lQualityTimeout.Load())
+	if perStage < 5 || perStage > 60 {
+		perStage = 20
+	}
+	workers := int(lQualityWorkers.Load())
+	if workers < 1 || workers > 8 {
+		workers = 2
+	}
+	perNode := time.Duration(perStage) * time.Second
+	if withSpeed {
+		perNode *= 2 // 握手与下载各自最多一个配置超时窗口。
+	}
+	timeout := 120*time.Second + time.Duration(len(ids))*perNode/time.Duration(workers) + 2*time.Minute
 	if timeout < 5*time.Minute {
 		timeout = 5 * time.Minute
 	}
@@ -778,6 +792,22 @@ func (e *Engine) TestOpenVPNNodesEx(idsCSV string, subMode, withSpeed bool) stri
 		return `{"ok":false,"error":"结果编码失败"}`
 	}
 	return string(b)
+}
+
+const (
+	maxHandshakeProbeBatch = 32
+	maxDownloadProbeBatch  = 3
+)
+
+func limitOpenVPNProbeIDs(ids []string, withSpeed bool) []string {
+	limit := maxHandshakeProbeBatch
+	if withSpeed {
+		limit = maxDownloadProbeBatch
+	}
+	if len(ids) > limit {
+		return ids[:limit]
+	}
+	return ids
 }
 
 // splitCSV 是 idsCSV 的解析：去空白、去空项、去重（顺序保持）。

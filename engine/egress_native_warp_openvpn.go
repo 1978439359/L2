@@ -36,11 +36,16 @@ package engine
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/xhwarp/android-engine/subout"
 	"github.com/xhwarp/android-engine/warp"
 )
+
+// allowKernelWARPBaseHandoff disables only the Android replacement path that
+// timed out on the user's device; desktop behavior remains unchanged.
+func allowKernelWARPBaseHandoff(goos string) bool { return goos != "android" }
 
 // nativeWARPOpenVPNReady 是 WARP 模式原生出口的启动结果。
 type nativeWARPOpenVPNReady struct {
@@ -198,14 +203,15 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 
 	subout.SetLogf(func(s string) { report(s) })
 
-	// wg / awg 前置优先移交给 mihomo 内核原生 wireguard 出站（WARPBase）：
-	// 1. 预先关闭 netstack 的 baseSess，确保 Cloudflare 同一把私钥绝不同时存在两条会话互踢；
-	// 2. 通过 subout.SetSocketHook 接入 VpnService.protect，保证 mihomo UDP 出站不被系统 tun 抓走。
-	// 不支持的类型（masque / masque-h2 / wwarp）回落到本地 warp-bridge SOCKS5 桥。
+	// 桌面端的 wg / awg 前置优先移交给 mihomo 内核原生 wireguard 出站（WARPBase）。
+	// Android 保留已经握手并测速成功的 baseSess，通过本地 warp-bridge SOCKS5 桥继续运行：
+	// Redmi K20 Pro 的真机日志显示，baseSess 成功而关闭它后 mihomo warp-base 连续握手超时。
+	// 在 Android 上先保留可用的原生 WARP session，避免未经验证的内核实现替换把整条链路断掉。
+	// 不支持的类型（masque / masque-h2 / wwarp）同样回落到本地 warp-bridge SOCKS5 桥。
 	var warpBase *subout.WARPBase
 	var bridgeAddr string
 	var activeSess *warp.Session
-	if wb, ok := warp.BuildWARPBaseParams(req.Proto, baseEndpoint, frontMTU); ok {
+	if wb, ok := warp.BuildWARPBaseParams(req.Proto, baseEndpoint, frontMTU); ok && allowKernelWARPBaseHandoff(runtime.GOOS) {
 		warpBase = &subout.WARPBase{
 			PrivateKey:    wb.PrivateKey,
 			PeerPublicKey: wb.PeerPublicKey,
@@ -223,6 +229,9 @@ func (b *warpBackend) connectNativeOpenVPNWARPMode(
 		baseSess.Close()
 		activeSess = warp.NewHandoffSession(req.Proto, baseEndpoint)
 	} else {
+		if runtime.GOOS == "android" {
+			report("Android 保留已验证的 WARP 前置会话，使用本地 SOCKS 桥继续运行")
+		}
 		bridgeAddr = baseSess.InternalSocksAddr()
 		if bridgeAddr == "" {
 			baseSess.Close()
@@ -383,16 +392,16 @@ func (b *warpBackend) startNativeWARPOpenVPNKernel(
 		// **WARP 前置优先渲染成内核自己的 wireguard 出站**（0.2.104）。
 		//
 		// 这是电脑版的结构：openvpn 出站的 dialer-proxy 直接指向 wireguard 出站，
-		// 中间没有本地 SOCKS 跳。真机实测同一节点两条路径差 68 倍
-		// （本引擎客户端 22.5 MB/s vs 经桥的出口 329 KB/s），差别就在这一跳。
-		// warpBase 为空时 BuildConfig 会回落到 warp-bridge，行为与以前一致。
+			// 中间没有本地 SOCKS 跳。真机实测同一节点两条路径差 68 倍
+			// （本引擎客户端 22.5 MB/s vs 经桥的出口 329 KB/s），差别就在这一跳。
+			// warpBase 为空时 BuildConfig 会回落到 warp-bridge，行为与以前一致。
 		WARPBase:   warpBase,
 		MixedPort:  mixedPort,
 		DNSPort:    dnsPort,
 		APIPort:    apiPort,
 		Interface:  iface,
 		// **节点列表留空**：WARP 模式的前置不是订阅节点，而是 warp-bridge。
-		// BuildConfig 在没有节点但有出口时会让出口直接 dialer-proxy 到 bridge，
+			// BuildConfig 在没有节点但有出口时会让出口直接 dialer-proxy 到 bridge，
 		// 不建「订阅节点」组（见那边 len(names)==0 的分支）。
 		Proxies: nil,
 		Group:   "订阅出口",

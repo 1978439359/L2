@@ -100,9 +100,11 @@ type natModel struct {
 	// slice is rebuilt on every refresh (which resets every row to 未检测), so
 	// results stored only on the nodes vanished from the list while the header
 	// still said "测试完成". Keyed by id, they survive a rebuild.
-	probeResults    map[string]probeResult
-	vpnProbeCurrent string
-	vpnProbeNote    string // scope: 全部 / 指定国家 / 指定节点
+	probeResults     map[string]probeResult
+	vpnProbeCurrent  string
+	vpnProbeNote     string // scope: 全部 / 指定国家 / 指定节点
+	vpnQualityFilter vpnGateQualityFilter
+	vpnQualityGlobal bool
 
 	endpoints []cachedEndpoint
 	pin       string
@@ -242,15 +244,16 @@ type natLog struct {
 
 func newNatModel() *natModel {
 	return &natModel{
-		proto:      protoWG,
-		outerProto: protoWG,
-		innerProto: protoWG,
-		samples:    make([]int64, 0, 240),
-		page:       pageHome,
-		nodeFilter: "all",
-		nodeSort:   "latency",
-		logTab:     "run",
-		set:        defaultSettings(),
+		proto:            protoWG,
+		outerProto:       protoWG,
+		innerProto:       protoWG,
+		samples:          make([]int64, 0, 240),
+		page:             pageHome,
+		nodeFilter:       "all",
+		nodeSort:         "latency",
+		vpnQualityGlobal: true,
+		logTab:           "run",
+		set:              defaultSettings(),
 	}
 }
 

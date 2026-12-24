@@ -2014,7 +2014,12 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 			u.m.vpnProbeDone = len(outcomes)
 			u.m.vpnProbeCurrent = ""
 			okN, failN := 0, 0
+			qualitySamples := make(map[string]vpnGateQualitySample, len(outcomes))
 			for _, o := range outcomes {
+				if !errors.Is(o.Err, context.Canceled) {
+					good := o.HandshakeOnly || o.BudgetSkipped() || (o.Err == nil && o.Bps > 0)
+					qualitySamples[o.NodeID] = vpnGateQualitySample{At: time.Now(), OK: good, LatencyMS: o.HandshakeMS, DownloadBps: o.Bps}
+				}
 				// Publish 类型 / 延迟 / 速度 (or 失败) straight into the pool so
 				// the picker rows update immediately, not on the next reload.
 				class := ""
@@ -2083,6 +2088,9 @@ func (u *natUI) startVPNProbe(nodes []vpnGateNode, scope string, download bool) 
 					prefix += "[" + class + "]"
 				}
 				u.addLog(prefix+" "+o.Summary(), o.Err != nil)
+			}
+			if err := recordVPNGateQualityBatch(qualitySamples); err != nil {
+				u.addLog(tr("VPN Gate 重复测试历史保存失败")+": "+err.Error(), true)
 			}
 			u.m.vpnProbeOK = okN
 			u.m.vpnProbeFail = failN

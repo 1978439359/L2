@@ -48,6 +48,25 @@ func (u *natUI) actionLFork(id string) bool {
 		u.clearImportedOVPN()
 	case id == "ipcheck":
 		u.runIPCheck()
+	case id == "vpnquality":
+		u.showVPNGateQuality()
+	case id == "vpnquality:filter":
+		u.editVPNGateQualityFilter()
+	case id == "vpnquality:export":
+		u.exportVPNGateQuality()
+	case id == "vpnquality:copy":
+		u.copyVPNGateQualityNode()
+	case id == "vpnquality:favorite":
+		u.toggleVPNGateQualityFlag("favorite")
+	case id == "vpnquality:blacklist":
+		u.toggleVPNGateQualityFlag("blacklist")
+	case id == "vpnquality:scope":
+		u.m.vpnQualityGlobal = !u.m.vpnQualityGlobal
+		if u.m.vpnQualityGlobal {
+			u.addLog(tr("排行榜范围：全球"), false)
+		} else {
+			u.addLog(trf("排行榜范围：国家 %s", u.vpnQualityCountry()), false)
+		}
 	case id == "logtoggle":
 		u.mutateSettings(func(s *clientSettings) { s.LogOff = !s.LogOff })
 		if u.m.set.LogOff {
@@ -98,9 +117,9 @@ const vpnPickerWidth = 600.0
 // download speed, 导入 adds .ovpn files, 刷新 refetches the VPN Gate list.
 func (u *natUI) vpnPickerHeader(c *walk.Canvas, x, y, w, h float64) {
 	const (
-		bw  = 62.0
+		bw  = 36.0
 		bh  = 26.0
-		gap = 6.0
+		gap = 2.0
 	)
 	type act struct {
 		id, label string
@@ -114,6 +133,13 @@ func (u *natUI) vpnPickerHeader(c *walk.Canvas, x, y, w, h float64) {
 		{"vpndl", tr("测下载"), !busy && u.m.set.OpenVPNNode != ""},
 		{"ovpnimport", tr("导入"), true},
 		{"vpnrefresh", tr("刷新"), !u.m.vpnPoolBusy},
+		{"vpnquality", tr("TOP"), true},
+		{"vpnquality:filter", tr("筛选"), true},
+		{"vpnquality:export", tr("导出"), true},
+		{"vpnquality:copy", tr("复制"), true},
+		{"vpnquality:favorite", tr("收藏"), true},
+		{"vpnquality:blacklist", tr("黑名单"), true},
+		{"vpnquality:scope", tr("范围"), true},
 	}
 	if busy {
 		// The 测选中 slot doubles as the stop button while any test runs.
@@ -123,7 +149,7 @@ func (u *natUI) vpnPickerHeader(c *walk.Canvas, x, y, w, h float64) {
 		acts[5].label = tr("刷新中…")
 	}
 	total := float64(len(acts))*bw + float64(len(acts)-1)*gap
-	u.txt(c, x+16, y+(h-20)/2, w-32-total-8, 20, tr("出口地区"), u.f.f10b, th.text)
+	u.txt(c, x+16, y+(h-20)/2, w-32-total-8, 20, tr("出口"), u.f.f10b, th.text)
 	bx := x + w - 16 - total
 	by := y + (h-bh)/2
 	for _, a := range acts {
@@ -147,7 +173,10 @@ func (u *natUI) vpnPickerHeader(c *walk.Canvas, x, y, w, h float64) {
 // on it is handled instead of closing the popup.
 func vpnPickerSpot(id string) bool {
 	switch id {
-	case "vpnprobeall", "vpnbatch", "vpndl", "ovpnimport":
+	case "vpnprobeall", "vpnbatch", "vpndl", "ovpnimport", "vpnquality":
+		return true
+	}
+	if strings.HasPrefix(id, "vpnquality:") {
 		return true
 	}
 	return false
@@ -476,6 +505,12 @@ func (u *natUI) nodePrecheckLines() []string {
 		trf("节点 %s（%s，%s:%d %s）", u.vpnNodeSlot(*n), src, n.IP, n.Port, strings.ToUpper(n.transport())),
 		trf("分类：%s", n.classTag()),
 	}
+	if n.IPQualityStatus != "" {
+		lines = append(lines, trf("IP 类型双源状态：%s（corroborated 才可作确定结论）", n.IPQualityStatus))
+	}
+	if n.IPSourceEvidence != "" {
+		lines = append(lines, trf("来源与证据：%s", n.IPSourceEvidence))
+	}
 	if n.Operator != "" {
 		lines = append(lines, trf("运营方：%s", n.Operator))
 	}
@@ -681,3 +716,149 @@ var coreLogFilterUI = newCoreLogFilter(10*time.Second, func(s string) {
 		f(s)
 	}
 })
+
+// ---------------------------------------------------------------------------
+// VPN Gate quality dashboard actions
+// ---------------------------------------------------------------------------
+
+func (u *natUI) vpnQualityCountry() string {
+	if u.m.set.OpenVPNRegion != "" {
+		return strings.ToUpper(u.m.set.OpenVPNRegion)
+	}
+	return strings.ToUpper(u.m.vpnExpanded)
+}
+
+func (u *natUI) vpnQualityTarget() (vpnGateNode, bool) {
+	if n, ok := u.vpnNodeByID(u.m.set.OpenVPNNode); ok {
+		return n, true
+	}
+	cc := u.vpnQualityCountry()
+	if cc != "" {
+		nodes := u.vpnNodesIn(cc)
+		if len(nodes) > 0 {
+			return nodes[0], true
+		}
+	}
+	nodes := append([]vpnGateNode(nil), u.m.vpnNodes...)
+	sortVPNGateNodesByLatency(nodes)
+	if len(nodes) > 0 {
+		return nodes[0], true
+	}
+	return vpnGateNode{}, false
+}
+
+func (u *natUI) showVPNGateQuality() {
+	country := ""
+	if !u.m.vpnQualityGlobal {
+		country = u.vpnQualityCountry()
+		if country == "" {
+			u.addLog(tr("国家范围尚未选定：先展开或选择一个国家"), true)
+			return
+		}
+	}
+	history := vpnGateQualitySnapshot()
+	filter := u.m.vpnQualityFilter
+	if country != "" {
+		filter.Country = country
+	}
+	rows := buildVPNGateQualityRows(u.m.vpnNodes, history, filter)
+	visible := make([]vpnGateNode, 0, len(rows))
+	for _, r := range rows {
+		visible = append(visible, r.Node)
+	}
+	text := vpnGateQualitySummary(visible, history, country)
+	if len(rows) == 0 {
+		text += "\n当前本地筛选条件下无节点。筛选仅作用于此排行榜与导出。"
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	u.infoDialog(tr("VPN Gate 国家 / 全球排行榜"), tr("官方数据与本地真实历史分列；成功率、稳定性和综合评分样本不足时不排名"), lines)
+}
+
+func (u *natUI) editVPNGateQualityFilter() {
+	current := fmt.Sprintf("country=%s;transport=%s;ip_type=%s;ip_status=%s;min_download=%d;max_latency=%d;max_users=%d;min_success=%.0f;min_stability=%.0f", u.m.vpnQualityFilter.Country, u.m.vpnQualityFilter.Transport, u.m.vpnQualityFilter.IPType, u.m.vpnQualityFilter.IPStatus, u.m.vpnQualityFilter.MinOfficialDownloadBps, u.m.vpnQualityFilter.MaxOfficialLatencyMS, u.m.vpnQualityFilter.MaxOnlineUsers, u.m.vpnQualityFilter.MinSuccessRate, u.m.vpnQualityFilter.MinStability)
+	value, ok := u.promptText(tr("VPN Gate 本地筛选"), tr("分号分隔；country、transport=tcp/udp、ip_type=confirmed-residential/suspected-residential/datacenter/proxy-flagged/conflict/single-source/unknown、ip_status=corroborated/conflict/single-source/unknown、min_download=官方 B/s、max_latency=官方 ms、max_users=官方人、min_success/min_stability=本地 %；空值或 0 不限制"), current)
+	if !ok {
+		return
+	}
+	f, err := parseVPNGateQualityFilter(value)
+	if err != nil {
+		u.infoDialog(tr("筛选条件无效"), err.Error(), nil)
+		return
+	}
+	f.ExcludeBlacklisted = u.m.vpnQualityFilter.ExcludeBlacklisted
+	u.m.vpnQualityFilter = f
+	u.addLog(tr("排行榜本地筛选已更新"), false)
+}
+
+func (u *natUI) exportVPNGateQuality() {
+	rows := buildVPNGateQualityRows(u.m.vpnNodes, vpnGateQualitySnapshot(), u.m.vpnQualityFilter)
+	if len(rows) == 0 {
+		u.addLog(tr("筛选后没有可导出的节点"), true)
+		return
+	}
+	dlg := walk.FileDialog{Title: tr("导出 VPN Gate 质量数据"), Filter: "CSV (*.csv)|*.csv|Text (*.txt)|*.txt|JSON (*.json)|*.json", FilePath: "vpngate-quality-" + time.Now().Format("20060102-150405") + ".csv"}
+	ok, err := dlg.ShowSave(u.mw)
+	if err != nil {
+		u.addLog(tr("导出失败")+": "+err.Error(), true)
+		return
+	}
+	if !ok {
+		return
+	}
+	path := dlg.FilePath
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == "" {
+		ext = ".csv"
+		path += ext
+	}
+	format := strings.TrimPrefix(ext, ".")
+	data, err := exportVPNGateQuality(rows, format)
+	if err == nil {
+		err = os.WriteFile(path, data, 0o644)
+	}
+	if err != nil {
+		u.addLog(tr("导出失败")+": "+err.Error(), true)
+		return
+	}
+	u.addLog(tr("VPN Gate 质量数据已导出：")+path, false)
+}
+
+func (u *natUI) copyVPNGateQualityNode() {
+	n, ok := u.vpnQualityTarget()
+	if !ok {
+		u.addLog(tr("暂无可复制的 VPN Gate 节点"), true)
+		return
+	}
+	text := fmt.Sprintf("%s\t%s\t%s:%d\t%s", n.CountryLong, n.CountryShort, n.IP, n.Port, strings.ToUpper(n.transport()))
+	if err := setClipboardText(text); err != nil {
+		u.addLog(tr("复制失败")+": "+err.Error(), true)
+		return
+	}
+	u.addLog(tr("节点国家、IP、端口和类型已复制"), false)
+}
+
+func (u *natUI) toggleVPNGateQualityFlag(flag string) {
+	n, ok := u.vpnQualityTarget()
+	if !ok {
+		u.addLog(tr("暂无可标记的 VPN Gate 节点"), true)
+		return
+	}
+	e := vpnGateQualitySnapshot()[n.id()]
+	value := true
+	label := tr("收藏")
+	if flag == "favorite" {
+		value = !e.Favorite
+	} else {
+		value = !e.Blacklisted
+		label = tr("黑名单")
+	}
+	if err := setVPNGateQualityFlag(n.id(), flag, value); err != nil {
+		u.addLog(tr("保存节点标记失败")+": "+err.Error(), true)
+		return
+	}
+	state := tr("已加入")
+	if !value {
+		state = tr("已移除")
+	}
+	u.addLog(label+state+"："+n.id(), false)
+}

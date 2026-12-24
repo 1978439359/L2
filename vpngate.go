@@ -123,9 +123,13 @@ type vpnGateNode struct {
 	Speed        int64  `json:"speed"`
 	// PingMS is the API's own measurement (CSV "Ping"), kept as a fallback for
 	// nodes the local probe cannot reach.
-	PingMS   int    `json:"ping_ms"`
-	Sessions int    `json:"sessions"`
-	Operator string `json:"operator"`
+	PingMS   int `json:"ping_ms"`
+	Sessions int `json:"sessions"`
+	// UptimeSeconds and TotalUsers come from VPN Gate's official CSV fields.
+	// They are not locally measured and are never substituted for probe results.
+	UptimeSeconds int64  `json:"uptime_seconds,omitempty"`
+	TotalUsers    int64  `json:"total_users,omitempty"`
+	Operator      string `json:"operator"`
 	// Class is the two-way line classification (residential or datacenter).
 	// public-vpn-* is the author's datacenter fleet; every other volunteer
 	// relay stays residential unless ip-api proves hosting.
@@ -136,7 +140,9 @@ type vpnGateNode struct {
 	ClassV int `json:"class_v,omitempty"`
 	// ProxyFlag records that a lookup source flagged the address as a proxy /
 	// VPN. Such a relay can never be 确认家宽.
-	ProxyFlag bool `json:"proxy_flag,omitempty"`
+	ProxyFlag        bool   `json:"proxy_flag,omitempty"`
+	IPQualityStatus  string `json:"ip_quality_status,omitempty"` // corroborated | conflict | single-source | unknown
+	IPSourceEvidence string `json:"ip_source_evidence,omitempty"`
 	// Imported marks a relay that came from a user-imported .ovpn file rather
 	// than from VPN Gate.
 	Imported bool   `json:"imported,omitempty"`
@@ -449,6 +455,7 @@ func enrichVPNGateClasses(ctx context.Context, client *http.Client, nodes []vpnG
 	for i := range nodes {
 		if r, ok := byIP[nodes[i].IP]; ok {
 			enrichClassify(&nodes[i], r)
+			nodes[i].IPSourceEvidence = fmt.Sprintf("ip-api status=%s ISP=%q Org=%q AS=%q hosting=%t proxy=%t mobile=%t", r.Status, r.ISP, r.Org, r.AS, r.Hosting, r.Proxy, r.Mobile)
 		}
 	}
 	// Second, independent source. Two APIs are required so a single stale or
@@ -471,19 +478,23 @@ type ipWhoResult struct {
 		Org string `json:"org"`
 		ISP string `json:"isp"`
 	} `json:"connection"`
+	Security struct {
+		Anonymous bool `json:"anonymous"`
+		Proxy     bool `json:"proxy"`
+		VPN       bool `json:"vpn"`
+		Tor       bool `json:"tor"`
+		Hosting   bool `json:"hosting"`
+	} `json:"security"`
 }
 
-// crossCheckClasses asks the second source about every IP the first source
-// left as residential, then merges the two verdicts. A datacenter claim from
-// EITHER source wins: hosting flags and DC ASNs are strong positive evidence,
-// while "residential" is only the absence of such evidence. There is
-// deliberately no third bucket - no API answer, timeout or disagreement can
-// ever produce 未知. The picker only ever shows 家宽 or 机房.
+// crossCheckClasses compares an independently positive ip-api classification
+// with ipwho.is. Proxy=false alone is not a residential verdict. Missing,
+// conflicting, or ambiguous answers remain non-confirmed and retain evidence.
 func crossCheckClasses(ctx context.Context, client *http.Client, nodes []vpnGateNode) {
 	ips := make([]string, 0, 64)
 	seen := map[string]bool{}
 	for i := range nodes {
-		if nodes[i].classKey() == classDatacenter || seen[nodes[i].IP] {
+		if nodes[i].IP == "" || seen[nodes[i].IP] {
 			continue
 		}
 		seen[nodes[i].IP] = true
@@ -496,8 +507,12 @@ func crossCheckClasses(ctx context.Context, client *http.Client, nodes []vpnGate
 	defer cancel()
 
 	var mu sync.Mutex
-	dcIPs := map[string]bool{}
-	resIPs := map[string]bool{}
+	type sourceResult struct {
+		verdict  string
+		evidence string
+		proxy    bool
+	}
+	second := map[string]sourceResult{}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for _, ip := range ips {
@@ -510,7 +525,7 @@ func crossCheckClasses(ctx context.Context, client *http.Client, nodes []vpnGate
 				return
 			}
 			defer func() { <-sem }()
-			req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, ipWhoEndpoint+ip, nil)
+			req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, ipWhoEndpoint+ip+"?security=1", nil)
 			if err != nil {
 				return
 			}
@@ -527,30 +542,55 @@ func crossCheckClasses(ctx context.Context, client *http.Client, nodes []vpnGate
 				return
 			}
 			blob := strings.ToLower(strings.TrimSpace(r.Connection.ISP + " " + r.Connection.Org))
-			if containsAny(blob, dcKeywords) || hardDCASN[r.Connection.ASN] {
-				mu.Lock()
-				dcIPs[ip] = true
-				mu.Unlock()
-			} else if containsAny(blob, residentialBrands) {
-				mu.Lock()
-				resIPs[ip] = true
-				mu.Unlock()
+			v := sourceResult{evidence: fmt.Sprintf("ipwho.is AS%d ISP=%q Org=%q hosting=%t proxy=%t vpn=%t tor=%t", r.Connection.ASN, r.Connection.ISP, r.Connection.Org, r.Security.Hosting, r.Security.Proxy || r.Security.Anonymous, r.Security.VPN, r.Security.Tor), proxy: r.Security.Proxy || r.Security.Anonymous || r.Security.VPN || r.Security.Tor}
+			if r.Security.Hosting || containsAny(blob, dcKeywords) || hardDCASN[r.Connection.ASN] {
+				v.verdict = classDatacenter
+			} else if !v.proxy && containsAny(blob, residentialBrands) {
+				v.verdict = classResidential
 			}
+			mu.Lock()
+			second[ip] = v
+			mu.Unlock()
 		}(ip)
 	}
 	wg.Wait()
 
-	// Final normalisation (L fork): a datacenter claim from either source wins;
-	// a second source naming a consumer ISP upgrades 疑似 to 确认 only when
-	// neither source flagged a proxy; nothing is ever promoted from silence.
+	// A definitive type requires two independent positive, agreeing sources.
+	// Single-source and conflicting/missing answers remain suspect/unknown.
 	for i := range nodes {
-		if dcIPs[nodes[i].IP] || strings.HasPrefix(strings.ToLower(nodes[i].HostName), "public-vpn") {
-			nodes[i].Class = classDatacenter
+		first := nodes[i].Class
+		if nodes[i].ClassV < classifierGen || (first != classDatacenter && first != classResidential) {
+			first = ""
+		}
+		// A fleet hostname is a useful hint for connection ordering, but it is
+		// not an independent IP intelligence source and cannot corroborate a type.
+		if strings.HasPrefix(strings.ToLower(nodes[i].HostName), "public-vpn") {
+			first = ""
+		}
+		other, ok := second[nodes[i].IP]
+		if nodes[i].IPSourceEvidence == "" {
+			nodes[i].IPSourceEvidence = "ip-api result=unavailable (no successful classification response)"
+		} else {
+			nodes[i].IPSourceEvidence += "; "
+		}
+		if ok {
+			nodes[i].IPSourceEvidence += other.evidence
+		} else {
+			nodes[i].IPSourceEvidence += "ipwho.is result=unavailable (request failed, timed out, or returned no usable verdict)"
+		}
+		nodes[i].IPQualityStatus = "unknown"
+		switch {
+		case first != "" && ok && other.verdict != "" && first == other.verdict && !nodes[i].ProxyFlag && !other.proxy:
+			nodes[i].Class = first
 			nodes[i].ClassV = classifierGen
-		} else if resIPs[nodes[i].IP] && !nodes[i].ProxyFlag && nodes[i].Class != classDatacenter {
-			nodes[i].Class = classResidential
-			nodes[i].ClassV = classifierGen
-		} else if nodes[i].Class != classDatacenter && nodes[i].Class != classResidential {
+			nodes[i].IPQualityStatus = "corroborated"
+		case first != "" && ok && other.verdict != "" && first != other.verdict:
+			nodes[i].Class = classSuspect
+			nodes[i].IPQualityStatus = "conflict"
+		case first != "" || (ok && other.verdict != ""):
+			nodes[i].Class = classSuspect
+			nodes[i].IPQualityStatus = "single-source"
+		default:
 			nodes[i].Class = classSuspect
 		}
 	}
@@ -1217,6 +1257,13 @@ func parseVPNGateCSV(raw []byte) []vpnGateNode {
 		ping, _ := strconv.Atoi(strings.TrimSpace(rec[3]))
 		speed, _ := strconv.ParseInt(strings.TrimSpace(rec[4]), 10, 64)
 		sessions, _ := strconv.Atoi(strings.TrimSpace(rec[7]))
+		var uptime, totalUsers int64
+		if len(rec) > 8 {
+			uptime, _ = strconv.ParseInt(strings.TrimSpace(rec[8]), 10, 64)
+		}
+		if len(rec) > 9 {
+			totalUsers, _ = strconv.ParseInt(strings.TrimSpace(rec[9]), 10, 64)
+		}
 		// Default to residential and let ip-api promote to datacenter: the pool
 		// is volunteer-run home lines first, and the picker has no unknown
 		// bucket, so enrichment failure must not leave the label blank.
@@ -1227,19 +1274,21 @@ func parseVPNGateCSV(raw []byte) []vpnGateNode {
 			class = classDatacenter
 		}
 		out = append(out, vpnGateNode{
-			HostName:     host,
-			IP:           ip,
-			Port:         ovpn.Port,
-			Proto:        ovpn.Proto,
-			CountryLong:  strings.TrimSpace(rec[5]),
-			CountryShort: strings.ToUpper(strings.TrimSpace(rec[6])),
-			Score:        score,
-			Speed:        speed,
-			PingMS:       ping,
-			Sessions:     sessions,
-			Operator:     strings.TrimSpace(rec[12]),
-			Class:        class,
-			Profile:      string(prof),
+			HostName:      host,
+			IP:            ip,
+			Port:          ovpn.Port,
+			Proto:         ovpn.Proto,
+			CountryLong:   strings.TrimSpace(rec[5]),
+			CountryShort:  strings.ToUpper(strings.TrimSpace(rec[6])),
+			Score:         score,
+			Speed:         speed,
+			PingMS:        ping,
+			Sessions:      sessions,
+			UptimeSeconds: uptime,
+			TotalUsers:    totalUsers,
+			Operator:      strings.TrimSpace(rec[12]),
+			Class:         class,
+			Profile:       string(prof),
 		})
 		if len(out) >= vpnGateParseCap {
 			break

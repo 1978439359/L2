@@ -1351,7 +1351,7 @@ func ProbeOpenVPNSpeed(
 			_ = client.Close()
 		}
 	}()
-	bps, stage := measureThroughOpenVPN(client, push, budget)
+	bps, stage := measureThroughOpenVPN(client, push, remainingOpenVPNSpeedBudget(ctx, budget))
 	closed = true
 	return probeResultForSpeed(elapsed, bps, stage)
 }
@@ -1379,9 +1379,20 @@ func ProbeOpenVPNSpeedViaSOCKS(
 		}
 	}()
 	// SOCKS 是前置通道，测速目标仍是 VPNGate 节点，必须同样限额。
-	bps, stage := measureThroughOpenVPN(client, push, budget)
+	bps, stage := measureThroughOpenVPN(client, push, remainingOpenVPNSpeedBudget(ctx, budget))
 	closed = true
 	return probeResultForSpeed(elapsed, bps, stage)
+}
+
+// remainingOpenVPNSpeedBudget 将调用方测速上限与贯穿握手的总 deadline 合并。
+func remainingOpenVPNSpeedBudget(ctx context.Context, budget time.Duration) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining < budget {
+			budget = remaining
+		}
+	}
+	return budget
 }
 
 // probeResultForSpeed 统一整理「握手成功 + 下载测速」的返回口径：
@@ -1496,14 +1507,19 @@ func measureThroughOpenVPN(client *ovpn.Client, push *ovpn.PushReply, budget tim
 
 func measureThroughOpenVPNOpts(client *ovpn.Client, push *ovpn.PushReply, budget time.Duration, multiURL bool) (int64, string) {
 	if budget <= 0 {
-		budget = 10 * time.Second
+		return 0, "测速预算已用尽"
 	}
+	deadline := time.Now().Add(budget)
 	// 等测速槽位，但排队本身也不得超过用户设置的单节点超时。
 	select {
 	case probeSpeedSlots <- struct{}{}:
 		defer func() { <-probeSpeedSlots }()
-	case <-time.After(minDuration(45*time.Second, budget)):
+	case <-time.After(minDuration(45*time.Second, time.Until(deadline))):
 		return 0, "测速队列等待超时"
+	}
+	budget = time.Until(deadline)
+	if budget <= 0 {
+		return 0, "测速预算已用尽"
 	}
 
 	tun := openVPNTunFromPush(push)
@@ -1528,7 +1544,7 @@ func measureThroughOpenVPNOpts(client *ovpn.Client, push *ovpn.PushReply, budget
 			ex.close()
 		})
 	}
-	timer := time.AfterFunc(budget, forceClose)
+	timer := time.AfterFunc(time.Until(deadline), forceClose)
 	ex.startPump(context.Background())
 	defer func() {
 		timer.Stop()

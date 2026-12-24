@@ -456,3 +456,38 @@ func TestSpeedProbeRequestAmountsStaySeparated(t *testing.T) {
 	probeAndCheck("VPNGate limited probe", speedProbeViaTOLimited,
 		fmt.Sprintf("/__down?bytes=%d", speedProbeBytes))
 }
+
+func TestOpenVPNSpeedBudgetUsesRemainingDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	remaining := remainingOpenVPNSpeedBudget(ctx, time.Second)
+	if remaining <= 0 || remaining > 80*time.Millisecond {
+		t.Fatalf("remaining budget = %v, want a positive value <= 80ms", remaining)
+	}
+	time.Sleep(90 * time.Millisecond)
+	if remaining := remainingOpenVPNSpeedBudget(ctx, time.Second); remaining > 0 {
+		t.Fatalf("expired deadline restored a positive budget: %v", remaining)
+	}
+}
+
+func TestMeasureThroughOpenVPNOptsDoesNotRestoreExhaustedBudget(t *testing.T) {
+	if bps, note := measureThroughOpenVPNOpts(nil, nil, 0, false); bps != 0 || note != "测速预算已用尽" {
+		t.Fatalf("exhausted budget = (%d, %q), want (0, budget exhausted)", bps, note)
+	}
+}
+
+func TestMeasureThroughOpenVPNOptsCountsSlotQueueAgainstBudget(t *testing.T) {
+	originalSlots := probeSpeedSlots
+	probeSpeedSlots = make(chan struct{}, 1)
+	probeSpeedSlots <- struct{}{}
+	defer func() { probeSpeedSlots = originalSlots }()
+
+	started := time.Now()
+	bps, note := measureThroughOpenVPNOpts(nil, nil, 25*time.Millisecond, false)
+	if bps != 0 || note != "测速队列等待超时" {
+		t.Fatalf("queued measurement = (%d, %q), want queue timeout", bps, note)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("queue wait exceeded its 25ms budget: %v", elapsed)
+	}
+}

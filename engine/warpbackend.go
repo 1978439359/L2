@@ -915,10 +915,12 @@ dispatch:
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
 			// 握手 + 真下载：只测握手的话，界面上「3341ms」这种数字看不出
 			// 「能握手但只有几 KB/s」的节点，而那正是用户最需要筛掉的。
 			//
-			// 每节点预算由设置决定（默认 20s），包括握手及下载阶段；下载还有
+			// 每节点预算由设置决定（默认 20s），从 worker 开始覆盖拨号、握手和下载；下载还有
 			// 同步的整体截止时间和每条流字节数上限。
 			// 每条流先完成 TCP+TLS+首字节，再预热 0.8s +
 			// 采样 2s）。2026-11-09 起测速改成「4 条并发流 + 稳态窗口」，与
@@ -947,13 +949,13 @@ dispatch:
 			}
 			switch {
 			case !withSpeed && frontSocks != "":
-				d, perr = warp.ProbeOpenVPNHandshakeViaSOCKS(ctx, frontSocks, cfg, probeTimeout)
+				d, perr = warp.ProbeOpenVPNHandshakeViaSOCKS(probeCtx, frontSocks, cfg, probeTimeout)
 			case !withSpeed:
-				d, perr = warp.ProbeOpenVPNHandshake(ctx, under, cfg, probeTimeout)
+				d, perr = warp.ProbeOpenVPNHandshake(probeCtx, under, cfg, probeTimeout)
 			case frontSocks != "":
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(ctx, frontSocks, cfg, probeTimeout, speedBudget)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeedViaSOCKS(probeCtx, frontSocks, cfg, probeTimeout, speedBudget)
 			default:
-				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(ctx, under, cfg, probeTimeout, speedBudget)
+				d, bps, stage, perr = warp.ProbeOpenVPNSpeed(probeCtx, under, cfg, probeTimeout, speedBudget)
 			}
 			if b.isCurrentEgress(id) {
 				report(fmt.Sprintf(

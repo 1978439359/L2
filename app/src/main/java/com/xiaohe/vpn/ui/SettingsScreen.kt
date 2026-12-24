@@ -1,6 +1,8 @@
 package com.xiaohe.vpn.ui
 
 import android.widget.Toast
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +74,7 @@ import com.xiaohe.vpn.EngineBridge
 import com.xiaohe.vpn.LANG_OPTIONS
 import com.xiaohe.vpn.LocalNetwork
 import com.xiaohe.vpn.NodeSpeedStore
+import com.xiaohe.vpn.NodeQualityStore
 import com.xiaohe.vpn.VpnGateNode
 import com.xiaohe.vpn.VpnState
 import com.xiaohe.vpn.countryDisplayName
@@ -869,6 +873,7 @@ fun SettingsScreen(
             lang = lang,
             locale = locale,
             nodes = nodes,
+            subMode = settings.isSubscription,
             selectedCountry = settings.openvpnCountry,
             selectedNodeId = settings.openvpnNodeId,
             refreshing = refreshing,
@@ -912,13 +917,17 @@ fun SettingsScreen(
                                 //   all      一键测速：当前列表全部节点（只握手，16 并发）
                                 //   selected 测选中：选中的节点 / 选中的国家
                                 //   next     翻批：下一批（每批 2×质量并发）还没测过的节点
-                                val batch = (settings.probeQualityThreads.coerceIn(1, 64) * 2)
+                                val batch = if (kind == "auto") 1 else (settings.probeQualityThreads.coerceIn(1, 64) * 2)
                                 val scopeNodes = when (kind) {
                                     "selected" -> when {
                                         pinned.isNotEmpty() -> nodes.filter { it.id == pinned }
                                         cc.isNotEmpty() -> nodes.filter { it.cc == cc }
                                         else -> nodes
                                     }.sortedWith(vpnGateNodeOrder)
+                                    "auto" -> {
+                                        val pool = if (cc.isNotEmpty()) nodes.filter { it.cc == cc } else nodes
+                                        pool.filter { !it.hasProbe }.take(batch).ifEmpty { pool.sortedWith(vpnGateNodeOrder).take(batch) }
+                                    }
                                     "next" -> {
                                         val pool = (if (cc.isNotEmpty()) nodes.filter { it.cc == cc } else nodes)
                                             .sortedWith(vpnGateNodeOrder)
@@ -938,6 +947,7 @@ fun SettingsScreen(
                                 }
                                 val scopeText = when (kind) {
                                     "next" -> "翻批"
+                                    "auto" -> "自动小批"
                                     "all" -> "全部"
                                     else -> when {
                                         pinned.isNotEmpty() -> "当前节点"
@@ -946,11 +956,14 @@ fun SettingsScreen(
                                     }
                                 }
                                 EngineBridge.note(
-                                    "[ui] 开始握手测速：${ids.size} 个节点（$scopeText，并发 ${settings.probeQualityThreads}）；" +
+                                    if (kind == "auto") "[ui] 自动真实质量测试：1 个节点，OpenVPN 握手 + 下载"
+                                    else "[ui] 开始握手测速：${ids.size} 个节点（$scopeText，并发 ${settings.probeQualityThreads}）；" +
                                         "只握手、不测下载、不建系统 VPN（下载速度请长按单个节点测）"
                                 )
                                 val results = withContext(Dispatchers.IO) {
-                                    EngineBridge.testOpenVpnNodes(ctx, ids)
+                                    if (kind == "auto") {
+                                        scopeNodes.take(1).mapNotNull { EngineBridge.testOpenVpnDownload(ctx, it.id) }
+                                    } else EngineBridge.testOpenVpnNodes(ctx, ids)
                                 }
                                 // 空结果 = 引擎拒绝（已有任务在跑）或调用失败。
                                 // 这时**不能**写「本轮 0/N 个已测」—— 那行会把上一轮
@@ -984,11 +997,13 @@ fun SettingsScreen(
                 }
             },
             onRefresh = {
-                if (!refreshing && refreshJob?.isActive != true) {
+                if (!refreshing && !probing && refreshJob?.isActive != true) {
                     if (EngineBridge.state.value.isBusy) {
                         val msg = tr(lang, "正在连接或断开，请完成后再刷新", "Busy connecting; wait before refreshing")
                         EngineBridge.note("[ui] $msg")
                         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    } else if (EngineBridge.longTaskRunning(ctx)) {
+                        EngineBridge.note("[ui] 自动刷新已跳过：已有节点测速或刷新任务")
                     } else {
                         refreshing = true
                         refreshJob = ovpnScope.launch {
@@ -1229,6 +1244,7 @@ private fun OpenVpnNodeSheet(
     lang: String,
     locale: Locale,
     nodes: List<VpnGateNode>,
+    subMode: Boolean,
     selectedCountry: String,
     selectedNodeId: String,
     refreshing: Boolean,
@@ -1245,10 +1261,59 @@ private fun OpenVpnNodeSheet(
     onDismiss: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(selectedCountry) }
-    val groups = remember(nodes) {
-        nodes.groupBy { it.cc }.entries.sortedBy { e ->
+    val context = LocalContext.current
+    var qualityMetric by remember { mutableStateOf(NodeQualityStore.Metric.QUALITY) }
+    var globalTopTen by remember { mutableStateOf(false) }
+    var rankCountry by remember { mutableStateOf(selectedCountry.ifBlank { nodes.firstOrNull()?.cc.orEmpty() }) }
+    var favoriteOnly by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var showBlocked by remember { mutableStateOf(false) }
+    var filterVersion by remember { mutableStateOf(0) }
+    var minDownload by remember { mutableStateOf("") }
+    var maxLatency by remember { mutableStateOf("") }
+    var maxSessions by remember { mutableStateOf("") }
+    var minSuccess by remember { mutableStateOf("") }
+    var minStability by remember { mutableStateOf("") }
+    var ipType by remember { mutableStateOf("") }
+    val histories = remember(nodes, filterVersion, subMode) { nodes.associate { it.id to NodeQualityStore.samples(context, it.id, subMode) } }
+    val currentCc = rankCountry.ifBlank { selectedCountry.ifBlank { nodes.firstOrNull()?.cc.orEmpty() } }
+    val smartFilter = NodeQualityStore.Filter(
+        country = currentCc.takeIf { !globalTopTen }.orEmpty(), ipType = ipType,
+        minDownloadBps = minDownload.toLongOrNull()?.times(1024) ?: 0,
+        maxLatencyMs = maxLatency.toIntOrNull() ?: 0,
+        maxSessions = maxSessions.toIntOrNull() ?: -1,
+        minSuccessPercent = minSuccess.toIntOrNull() ?: -1,
+        minStabilityPercent = minStability.toIntOrNull() ?: -1,
+    )
+    val filteredRanked = remember(nodes, histories, qualityMetric, globalTopTen, smartFilter, favoriteOnly, showBlocked, filterVersion) {
+        val included = NodeQualityStore.filter(nodes, histories, smartFilter).filter { n ->
+            (showBlocked || !NodeQualityStore.isBlocked(context, n.id)) &&
+                (!favoriteOnly || NodeQualityStore.isFavorite(context, n.id))
+        }
+        // The country scope is already applied by smartFilter when globalTopTen is false.
+        NodeQualityStore.rank(included, histories, qualityMetric)
+    }
+    val ranked = remember(filteredRanked) { filteredRanked.take(10) }
+    val groups = remember(ranked) {
+        ranked.groupBy { it.cc }.entries.sortedBy { e ->
             e.value.filter { it.hasProbe && it.handshakeOk && it.probeBps > 0 }.minOfOrNull { it.handshakeMs }
                 ?: (999_999 + e.value.minOf { it.displayLatencyMs.takeIf { l -> l > 0 } ?: 999_999 })
+        }
+    }
+    var autoTest by remember { mutableStateOf(false) }
+    var autoRefreshMinutes by remember { mutableStateOf(0) }
+    val latestOnProbe by androidx.compose.runtime.rememberUpdatedState(onProbe)
+    val latestOnRefresh by androidx.compose.runtime.rememberUpdatedState(onRefresh)
+    androidx.compose.runtime.LaunchedEffect(autoTest) {
+        while (autoTest) {
+            kotlinx.coroutines.delay(30 * 60_000L)
+            if (autoTest) latestOnProbe("auto")
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(autoRefreshMinutes) {
+        while (autoRefreshMinutes > 0) {
+            kotlinx.coroutines.delay(autoRefreshMinutes * 60_000L)
+            if (autoRefreshMinutes > 0) latestOnRefresh()
         }
     }
 
@@ -1297,12 +1362,67 @@ private fun OpenVpnNodeSheet(
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                tr(lang, "点国家/节点立即切换（已连接会自动重连，只在该国内换节点）；长按节点测下载速度。",
-                    "Tap to switch immediately; long-press a node to test download speed."),
+                tr(lang, "官方 Score/Uptime 与实测握手/下载分开展示；握手/连接失败不是 IP 丢包，Packet loss：未知。长按节点实测下载。",
+                    "Official Score/Uptime are separate from measured handshake/download. Connection failures are not IP packet loss; packet loss: unknown. Long-press to test download."),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp),
             )
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { globalTopTen = !globalTopTen }) { Text(if (globalTopTen) "全球 TOP10" else "国家 TOP10") }
+                TextButton(onClick = {
+                    val countries = nodes.map { it.cc }.distinct().sorted()
+                    if (countries.isNotEmpty()) rankCountry = countries[(countries.indexOf(currentCc).coerceAtLeast(0) + 1) % countries.size]
+                }) { Text("国家：${currentCc.ifBlank { "—" }}") }
+                TextButton(onClick = { qualityMetric = NodeQualityStore.Metric.values()[(qualityMetric.ordinal + 1) % NodeQualityStore.Metric.values().size] }) {
+                    Text("排行：${qualityMetricLabel(qualityMetric)}")
+                }
+                TextButton(onClick = { favoriteOnly = !favoriteOnly }) { Text(if (favoriteOnly) "仅收藏" else "全部") }
+                TextButton(onClick = { showFilters = !showFilters }) { Text(if (showFilters) "收起筛选" else "筛选") }
+            }
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { autoTest = !autoTest }) { Text(if (autoTest) "自动测：开(30分/1节点)" else "自动测：关") }
+                TextButton(onClick = { autoRefreshMinutes = when (autoRefreshMinutes) { 0 -> 15; 15 -> 60; else -> 0 } }) {
+                    Text(if (autoRefreshMinutes == 0) "自动刷新：关" else "自动刷新：${autoRefreshMinutes}分")
+                }
+                TextButton(onClick = {
+                    val next = when (ipType) { "residential" -> "datacenter"; "datacenter" -> ""; else -> "residential" }
+                    ipType = next
+                }) { Text("IP类型：${ipType.ifBlank { "全部" }}") }
+                TextButton(onClick = { showBlocked = !showBlocked }) { Text(if (showBlocked) "含黑名单" else "排除黑名单") }
+            }
+            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = {
+                    val text = NodeQualityStore.export(filteredRanked, histories, "json")
+                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("VPNGate JSON", text))
+                    Toast.makeText(context, "JSON 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                }) { Text("导出 JSON") }
+                TextButton(onClick = {
+                    val text = NodeQualityStore.export(filteredRanked, histories, "csv")
+                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("VPNGate CSV", text))
+                    Toast.makeText(context, "CSV 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                }) { Text("CSV") }
+                TextButton(onClick = {
+                    val text = NodeQualityStore.export(filteredRanked, histories, "txt")
+                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("VPNGate nodes", text))
+                    Toast.makeText(context, "TXT 节点/IP 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                }) { Text("TXT/IP") }
+            }
+            if (showFilters) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(minDownload, { minDownload = it.filter(Char::isDigit) }, label = { Text("最低实测 KB/s") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(maxLatency, { maxLatency = it.filter(Char::isDigit) }, label = { Text("最高实测 ms") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(maxSessions, { maxSessions = it.filter(Char::isDigit) }, label = { Text("最多 sessions") }, modifier = Modifier.weight(1f), singleLine = true)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(minSuccess, { minSuccess = it.filter(Char::isDigit).take(3) }, label = { Text("最低成功率 %") }, modifier = Modifier.weight(1f), singleLine = true)
+                    OutlinedTextField(minStability, { minStability = it.filter(Char::isDigit).take(3) }, label = { Text("最低稳定性 %") }, modifier = Modifier.weight(1f), singleLine = true)
+                    TextButton(onClick = { minDownload = ""; maxLatency = ""; maxSessions = ""; minSuccess = ""; minStability = ""; ipType = "" }) { Text("清除") }
+                }
+            }
             AnimatedVisibility(visible = probing || refreshing || nodes.isEmpty()) {
                 Row(
                     modifier = Modifier.padding(bottom = 10.dp),
@@ -1351,7 +1471,47 @@ private fun OpenVpnNodeSheet(
                             onClick = onPickAuto,
                         )
                     }
-                    groups.forEach { (cc, list) ->
+                    if (ranked.isEmpty()) {
+                        item(key = "empty-filter-result") {
+                            Text(
+                                if (nodes.isEmpty()) "暂无节点，请点右上角刷新" else "没有符合当前筛选条件的节点",
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (globalTopTen) {
+                        items(ranked, key = { it.id }) { n ->
+                            OpenVpnNodeRow(
+                                slot = "#${(ranked.indexOf(n) + 1).toString().padStart(2, '0')} · ${slotOf(nodes, n)}",
+                                n = n,
+                                lang = lang,
+                                selected = n.id == selectedNodeId,
+                                history = histories[n.id].orEmpty(),
+                                onClick = { onPickNode(n, slotOf(nodes, n)) },
+                                onLongClick = { onTestDownload(n) },
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { NodeQualityStore.toggleFavorite(context, n.id); filterVersion++ }) {
+                                    Text(if (NodeQualityStore.isFavorite(context, n.id)) "★ 收藏" else "☆ 收藏")
+                                }
+                                TextButton(onClick = { NodeQualityStore.toggleBlocked(context, n.id); filterVersion++ }) {
+                                    Text(if (NodeQualityStore.isBlocked(context, n.id)) "移出黑名单" else "黑名单")
+                                }
+                                TextButton(onClick = {
+                                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                        .setPrimaryClip(ClipData.newPlainText("VPNGate IP", n.ip))
+                                    Toast.makeText(context, "IP 已复制", Toast.LENGTH_SHORT).show()
+                                }) { Text("复制 IP") }
+                                TextButton(onClick = {
+                                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                        .setPrimaryClip(ClipData.newPlainText("VPNGate node", n.id))
+                                    Toast.makeText(context, "节点 ID 已复制", Toast.LENGTH_SHORT).show()
+                                }) { Text("复制节点") }
+                            }
+                        }
+                    } else groups.forEach { (cc, list) ->
                         val open = expanded == cc
                         item(key = "hdr_$cc") {
                             RowDivider()
@@ -1424,7 +1584,7 @@ private fun OpenVpnNodeSheet(
                                     )
                                 }
                             }
-                            val sorted = list.sortedWith(vpnGateNodeOrder)
+                            val sorted = list
                             val slots = HashMap<String, Int>()
                             val numbered = sorted.map { n ->
                                 val cls = classKeyOf(n.tier)
@@ -1443,9 +1603,28 @@ private fun OpenVpnNodeSheet(
                                         n = n,
                                         lang = lang,
                                         selected = n.id == selectedNodeId,
+                                        history = histories[n.id].orEmpty(),
                                         onClick = { onPickNode(n, slot) },
                                         onLongClick = { onTestDownload(n) },
                                     )
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = { NodeQualityStore.toggleFavorite(context, n.id); filterVersion++ }) {
+                                            Text(if (NodeQualityStore.isFavorite(context, n.id)) "★ 收藏" else "☆ 收藏")
+                                        }
+                                        TextButton(onClick = { NodeQualityStore.toggleBlocked(context, n.id); filterVersion++ }) {
+                                            Text(if (NodeQualityStore.isBlocked(context, n.id)) "移出黑名单" else "黑名单")
+                                        }
+                                        TextButton(onClick = {
+                                            (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                                .setPrimaryClip(ClipData.newPlainText("VPNGate IP", n.ip))
+                                            Toast.makeText(context, "IP 已复制", Toast.LENGTH_SHORT).show()
+                                        }) { Text("复制 IP") }
+                                        TextButton(onClick = {
+                                            (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                                                .setPrimaryClip(ClipData.newPlainText("VPNGate node", n.id))
+                                            Toast.makeText(context, "节点 ID 已复制", Toast.LENGTH_SHORT).show()
+                                        }) { Text("复制节点") }
+                                    }
                                 }
                             }
                         }
@@ -1513,6 +1692,7 @@ private fun OpenVpnNodeRow(
     n: VpnGateNode,
     lang: String,
     selected: Boolean,
+    history: List<NodeQualityStore.Sample>,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
 ) {
@@ -1525,7 +1705,7 @@ private fun OpenVpnNodeRow(
             tailColor = MaterialTheme.colorScheme.error
         }
         n.hasProbe && n.probeBps > 0 -> {
-            tail = "${NodeSpeedStore.text(n.probeBps)} · ${n.handshakeMs}ms"
+            tail = "实测 ${NodeSpeedStore.text(n.probeBps)} · 握手 ${n.handshakeMs}ms"
             tailColor = MaterialTheme.colorScheme.onSurface
         }
         n.hasProbe -> {
@@ -1533,7 +1713,7 @@ private fun OpenVpnNodeRow(
             tailColor = MaterialTheme.colorScheme.error
         }
         speedBps > 0 -> {
-            tail = "${NodeSpeedStore.text(speedBps)} · ${tr(lang, "未测", "Untested")}"
+            tail = "实测 ${NodeSpeedStore.text(speedBps)} · ${tr(lang, "未测", "Untested")}"
             tailColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
         else -> {
@@ -1542,43 +1722,65 @@ private fun OpenVpnNodeRow(
         }
     }
 
-    Row(
+    val stats = NodeQualityStore.stats(n, history)
+    val lastCheck = history.maxOfOrNull { it.at }?.let {
+        java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(it))
+    } ?: "无实测"
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 20.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            slot,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            color = when (n.tier) {
-                "confirmed" -> Color(0xFF15803D)
-                "suspected" -> Color(0xFFB45309)
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            tail,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            textAlign = TextAlign.End,
-            color = tailColor,
-        )
-        if (selected) {
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                slot,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = when (n.tier) {
+                    "confirmed" -> Color(0xFF15803D)
+                    "suspected" -> Color(0xFFB45309)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
+            Spacer(Modifier.width(8.dp))
+            Text(tail, style = MaterialTheme.typography.labelSmall, maxLines = 1, textAlign = TextAlign.End, color = tailColor)
+            if (selected) {
+                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Filled.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+            }
         }
+        Text(
+            "官方 Ping=${n.pingMs}ms Speed=${n.speedBps} bit/s Score=${n.officialScore} uptime=${n.officialUptimeSeconds}s users=${n.totalUsers} sessions=${n.sessions} traffic=${n.totalTraffic}  |  " +
+                "实测质量 ${stats.quality?.let { "$it/100" } ?: "数据不足"} · 样本 ${stats.count} · 成功率 ${stats.successPercent?.let { "$it%" } ?: "数据不足"} · 稳定性 ${stats.stabilityPercent?.let { "$it%" } ?: "数据不足"} · $lastCheck",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "IP 类型 ${n.cls} (${n.classEvidence}) · ip-api ${if (n.ipApiSeen) "ASN=${n.ipApiAs} ISP=${n.ipApiIsp} host=${n.ipApiHosting} mobile=${n.ipApiMobile} proxy=${n.ipApiProxy} verdict=${n.ipApiVerdict.ifBlank { "unknown" }}" else "未返回"} · " +
+                "ipwho.is ${if (n.ipWhoSeen) "ASN=${n.ipWhoAsn} ISP=${n.ipWhoIsp} type=${n.ipWhoType} host=${n.ipWhoHosting} VPN=${n.ipWhoVpn} proxy=${n.ipWhoProxy} Tor=${n.ipWhoTor}" else "未返回"} · packet loss unknown",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
+}
+
+private fun qualityMetricLabel(metric: NodeQualityStore.Metric): String = when (metric) {
+    NodeQualityStore.Metric.QUALITY -> "质量分"
+    NodeQualityStore.Metric.FEWEST_USERS -> "在线用户少"
+    NodeQualityStore.Metric.FASTEST_DOWNLOAD -> "实测下载快"
+    NodeQualityStore.Metric.LOWEST_LATENCY -> "实测延迟低"
+    NodeQualityStore.Metric.UPTIME -> "官方在线时长"
+    NodeQualityStore.Metric.OFFICIAL_SCORE -> "官方 Score"
+    NodeQualityStore.Metric.SUCCESS_RATE -> "实测握手成功率"
+    NodeQualityStore.Metric.STABILITY -> "实测稳定性"
+    NodeQualityStore.Metric.LOWEST_LOAD -> "在线负载低"
 }
 
 private fun openvpnSummary(

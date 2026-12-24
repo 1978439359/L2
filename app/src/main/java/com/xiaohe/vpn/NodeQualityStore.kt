@@ -102,14 +102,28 @@ object NodeQualityStore {
     }
 
     fun rank(nodes: List<VpnGateNode>, histories: Map<String, List<Sample>>, metric: Metric): List<VpnGateNode> {
-        // No capacity field is available to calculate load; an empty result avoids implying a ranking.
-        if (metric == Metric.LOWEST_LOAD) return emptyList()
-        // Do not use the id tie-breaker to present nodes as quality-ranked when every score is unknown.
-        if (metric == Metric.QUALITY && nodes.none { stats(it, histories[it.id].orEmpty()).quality != null }) return emptyList()
+        // Only include nodes with an actual value for this metric. In particular, zero/default
+        // values must not turn untested download or latency into the bottom of a ranking.
+        val eligible = nodes.filter { node ->
+            val samples = histories[node.id].orEmpty()
+            when (metric) {
+                Metric.QUALITY -> stats(node, samples).quality != null
+                Metric.FEWEST_USERS -> node.sessions >= 0
+                Metric.FASTEST_DOWNLOAD -> samples.any { it.success && it.downloadBps > 0 }
+                Metric.LOWEST_LATENCY -> samples.any { it.success && it.handshakeMs > 0 }
+                Metric.UPTIME -> node.officialUptimeSeconds > 0
+                Metric.OFFICIAL_SCORE -> node.officialScore > 0
+                Metric.SUCCESS_RATE -> stats(node, samples).successPercent != null
+                Metric.STABILITY -> stats(node, samples).stabilityPercent != null
+                // VPNGate gives current sessions but no concurrency capacity.
+                Metric.LOWEST_LOAD -> false
+            }
+        }
+        if (eligible.isEmpty()) return emptyList()
         val comparator = when (metric) {
             Metric.QUALITY -> compareByDescending<VpnGateNode> { stats(it, histories[it.id].orEmpty()).quality ?: -1 }
             Metric.FEWEST_USERS -> compareBy<VpnGateNode> { it.sessions }
-            Metric.FASTEST_DOWNLOAD -> compareByDescending<VpnGateNode> { histories[it.id].orEmpty().filter { s -> s.success }.maxOfOrNull { s -> s.downloadBps } ?: 0L }
+            Metric.FASTEST_DOWNLOAD -> compareByDescending<VpnGateNode> { histories[it.id].orEmpty().filter { s -> s.success && s.downloadBps > 0 }.maxOfOrNull { s -> s.downloadBps } ?: 0L }
             Metric.LOWEST_LATENCY -> compareBy<VpnGateNode> { histories[it.id].orEmpty().filter { s -> s.success && s.handshakeMs > 0 }.minOfOrNull { s -> s.handshakeMs } ?: Int.MAX_VALUE }
             Metric.UPTIME -> compareByDescending<VpnGateNode> { it.officialUptimeSeconds }
             Metric.OFFICIAL_SCORE -> compareByDescending<VpnGateNode> { it.officialScore }
@@ -117,7 +131,7 @@ object NodeQualityStore {
             Metric.STABILITY -> compareByDescending<VpnGateNode> { stats(it, histories[it.id].orEmpty()).stabilityPercent ?: -1 }
             Metric.LOWEST_LOAD -> error("Handled above: online load is unavailable without node capacity")
         }
-        return nodes.sortedWith(comparator.thenBy { it.id })
+        return eligible.sortedWith(comparator.thenBy { it.id })
     }
 
     fun export(nodes: List<VpnGateNode>, histories: Map<String, List<Sample>>, format: String): String = when (format.lowercase(Locale.ROOT)) {

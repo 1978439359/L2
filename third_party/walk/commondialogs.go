@@ -23,6 +23,7 @@ type FileDialog struct {
 	FilePaths      []string
 	InitialDirPath string
 	Filter         string
+	DefaultExt     string
 	FilterIndex    int
 	Flags          uint32
 	ShowReadOnlyCB bool
@@ -49,6 +50,9 @@ func (dlg *FileDialog) show(owner Form, fun func(ofn *win.OPENFILENAME) bool, fl
 
 	ofn.LpstrInitialDir = syscall.StringToUTF16Ptr(dlg.InitialDirPath)
 	ofn.LpstrTitle = syscall.StringToUTF16Ptr(dlg.Title)
+	if dlg.DefaultExt != "" {
+		ofn.LpstrDefExt = syscall.StringToUTF16Ptr(dlg.DefaultExt)
+	}
 	ofn.Flags = win.OFN_FILEMUSTEXIST | flags | dlg.Flags
 
 	if !dlg.ShowReadOnlyCB {

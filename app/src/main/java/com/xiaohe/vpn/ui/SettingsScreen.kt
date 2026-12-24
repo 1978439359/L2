@@ -1302,7 +1302,7 @@ private fun OpenVpnNodeSheet(
 ) {
     var expanded by remember { mutableStateOf(selectedCountry) }
     val context = LocalContext.current
-    var qualityMetric by remember { mutableStateOf(NodeQualityStore.Metric.QUALITY) }
+    var qualityMetric by remember { mutableStateOf(NodeQualityStore.Metric.OFFICIAL_SCORE) }
     var globalTopTen by remember { mutableStateOf(false) }
     var rankCountry by remember { mutableStateOf(selectedCountry.ifBlank { nodes.firstOrNull()?.cc.orEmpty() }) }
     var favoriteOnly by remember { mutableStateOf(false) }
@@ -1326,13 +1326,15 @@ private fun OpenVpnNodeSheet(
         minSuccessPercent = minSuccess.toIntOrNull() ?: -1,
         minStabilityPercent = minStability.toIntOrNull() ?: -1,
     )
-    val filteredRanked = remember(nodes, histories, qualityMetric, globalTopTen, smartFilter, favoriteOnly, showBlocked, filterVersion) {
-        val included = NodeQualityStore.filter(nodes, histories, smartFilter).filter { n ->
+    val filteredNodes = remember(nodes, histories, globalTopTen, smartFilter, favoriteOnly, showBlocked, filterVersion) {
+        NodeQualityStore.filter(nodes, histories, smartFilter).filter { n ->
             (showBlocked || !NodeQualityStore.isBlocked(context, n.id)) &&
                 (!favoriteOnly || NodeQualityStore.isFavorite(context, n.id))
         }
-        // The country scope is already applied by smartFilter when globalTopTen is false.
-        NodeQualityStore.rank(included, histories, qualityMetric)
+    }
+    // The country scope is already applied by smartFilter when globalTopTen is false.
+    val filteredRanked = remember(filteredNodes, histories, qualityMetric) {
+        NodeQualityStore.rank(filteredNodes, histories, qualityMetric)
     }
     val ranked = remember(filteredRanked) { filteredRanked.take(10) }
     val canBatchDownload = !probing && !refreshing && ranked.isNotEmpty()
@@ -1404,8 +1406,8 @@ private fun OpenVpnNodeSheet(
                 .padding(horizontal = 16.dp),
         ) {
             Text(
-                tr(lang, "官方 Score/Uptime 与真实实测分开；普通 Android 应用无法可靠发原始 ICMP，握手失败不等于丢包，故 ICMP 丢包保持未知。可实测当前排行前 3 名下载。",
-                    "Official metrics are separate from real probes. Regular Android apps cannot reliably send raw ICMP, and handshake failures are not packet loss, so ICMP loss stays unknown. Download-test the current top 3."),
+                tr(lang, "sessions 是当前连接，totalUsers 是累计人数；VPNGate 未提供并发容量，在线负载未知，负载榜不可用，综合质量分因此数据不足。官方 Score/Uptime 与实测分开；握手失败不等于丢包。",
+                    "sessions are current connections; totalUsers is cumulative. VPNGate provides no concurrency capacity, so load is unknown, its ranking is unavailable, and composite quality is insufficient. Official metrics are separate from probes; handshake failure is not packet loss."),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp),
@@ -1439,22 +1441,22 @@ private fun OpenVpnNodeSheet(
             }
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = {
-                    val text = NodeQualityStore.export(filteredRanked, histories, "json")
+                    val text = NodeQualityStore.export(filteredNodes, histories, "json")
                     (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("VPNGate JSON", text))
-                    Toast.makeText(context, "JSON 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "JSON 已复制（${filteredNodes.size} 个）", Toast.LENGTH_SHORT).show()
                 }) { Text("导出 JSON") }
                 TextButton(onClick = {
-                    val text = NodeQualityStore.export(filteredRanked, histories, "csv")
+                    val text = NodeQualityStore.export(filteredNodes, histories, "csv")
                     (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("VPNGate CSV", text))
-                    Toast.makeText(context, "CSV 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "CSV 已复制（${filteredNodes.size} 个）", Toast.LENGTH_SHORT).show()
                 }) { Text("CSV") }
                 TextButton(onClick = {
-                    val text = NodeQualityStore.export(filteredRanked, histories, "txt")
+                    val text = NodeQualityStore.export(filteredNodes, histories, "txt")
                     (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
                         .setPrimaryClip(ClipData.newPlainText("VPNGate nodes", text))
-                    Toast.makeText(context, "TXT 节点/IP 已复制（${filteredRanked.size} 个）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "TXT 节点/IP 已复制（${filteredNodes.size} 个）", Toast.LENGTH_SHORT).show()
                 }) { Text("TXT/IP") }
             }
             if (showFilters) {
@@ -1520,7 +1522,12 @@ private fun OpenVpnNodeSheet(
                     if (ranked.isEmpty()) {
                         item(key = "empty-filter-result") {
                             Text(
-                                if (nodes.isEmpty()) "暂无节点，请点右上角刷新" else "没有符合当前筛选条件的节点",
+                                when {
+                                    nodes.isEmpty() -> "暂无节点，请点右上角刷新"
+                                    qualityMetric == NodeQualityStore.Metric.LOWEST_LOAD && filteredNodes.isNotEmpty() -> "在线负载未知：VPNGate 未提供节点并发容量，无法排行；已保留筛选结果用于导出"
+                                    qualityMetric == NodeQualityStore.Metric.QUALITY && filteredNodes.isNotEmpty() -> "综合质量数据不足：缺少在线负载，无法计算或排序；已保留筛选结果用于导出"
+                                    else -> "没有符合当前筛选条件的节点"
+                                },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1805,7 +1812,7 @@ private fun OpenVpnNodeRow(
             }
         }
         Text(
-            "官方 Ping=${n.pingMs}ms Speed=${n.speedBps} bit/s Score=${n.officialScore} uptime=${n.officialUptimeSeconds}s users=${n.totalUsers} sessions=${n.sessions} traffic=${n.totalTraffic}  |  " +
+            "官方 Ping=${n.pingMs}ms Speed=${n.speedBps} bit/s Score=${n.officialScore} uptime=${n.officialUptimeSeconds}s totalUsers累计=${n.totalUsers} sessions当前=${n.sessions} 在线负载=未知 traffic=${n.totalTraffic}  |  " +
                 "实测质量 ${stats.quality?.let { "$it/100" } ?: "数据不足"} · 样本 ${stats.count} · 成功率 ${stats.successPercent?.let { "$it%" } ?: "数据不足"} · 稳定性 ${stats.stabilityPercent?.let { "$it%" } ?: "数据不足"} · $lastCheck",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1852,15 +1859,15 @@ private fun NodeQualityTrend(history: List<NodeQualityStore.Sample>) {
 }
 
 private fun qualityMetricLabel(metric: NodeQualityStore.Metric): String = when (metric) {
-    NodeQualityStore.Metric.QUALITY -> "质量分"
-    NodeQualityStore.Metric.FEWEST_USERS -> "在线用户少"
+    NodeQualityStore.Metric.QUALITY -> "质量分（负载数据不足）"
+    NodeQualityStore.Metric.FEWEST_USERS -> "当前 sessions 少"
     NodeQualityStore.Metric.FASTEST_DOWNLOAD -> "实测下载快"
     NodeQualityStore.Metric.LOWEST_LATENCY -> "实测延迟低"
     NodeQualityStore.Metric.UPTIME -> "官方在线时长"
     NodeQualityStore.Metric.OFFICIAL_SCORE -> "官方 Score"
     NodeQualityStore.Metric.SUCCESS_RATE -> "实测握手成功率"
     NodeQualityStore.Metric.STABILITY -> "实测稳定性"
-    NodeQualityStore.Metric.LOWEST_LOAD -> "在线负载低"
+    NodeQualityStore.Metric.LOWEST_LOAD -> "在线负载（未知）"
 }
 
 private fun openvpnSummary(

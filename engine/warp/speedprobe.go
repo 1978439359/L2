@@ -33,9 +33,11 @@ const (
 	speedProbeWarmup    = 800 * time.Millisecond
 	speedProbeWindow    = 2 * time.Second
 	speedProbeConnectTO = 5 * time.Second
-	// speedProbeBytes 是每条流申请的下载量：64 MiB 保证窗口内不会读完好
-	// （读完会触发 EOF，样本就不完整了），又不会真的把流量跑超。
-	speedProbeBytes = 64 << 20
+	// speedProbeBytes 是 VPNGate 志愿节点采样的每流上限：4 MiB/流、4 条流，
+	// 每节点最多 16 MiB；VPNGate 批测最多 3 节点，即单批最多 48 MiB。
+	// 通用共享测速使用较大的服务端请求量，并不受这个志愿节点限额影响。
+	speedProbeBytes        = 4 << 20
+	speedProbeDefaultBytes = 64 << 20
 )
 
 // speedProbeDialer 打开一条到测速端点的**裸 TCP 连接**；TLS 由本文件负责，
@@ -70,8 +72,22 @@ func speedProbeViaTO(
 	warmup, window time.Duration,
 	connectTO time.Duration,
 ) (int64, string) {
-	reqPath := fmt.Sprintf("/__down?bytes=%d", speedProbeBytes)
+	reqPath := fmt.Sprintf("/__down?bytes=%d", speedProbeDefaultBytes)
 	return speedProbePathViaTO(ctx, open, tlsHost, reqPath, streams, warmup, window, connectTO)
+}
+
+// speedProbeViaTOLimited 用于 VPNGate 志愿节点：服务端请求量与应用层读取量
+// 都按每流 4 MiB 限制。普通共享测速必须使用 speedProbeViaTO。
+func speedProbeViaTOLimited(
+	ctx context.Context,
+	open speedProbeDialer,
+	tlsHost string,
+	streams int,
+	warmup, window time.Duration,
+	connectTO time.Duration,
+) (int64, string) {
+	reqPath := fmt.Sprintf("/__down?bytes=%d", speedProbeBytes)
+	return speedProbePathViaTOLimited(ctx, open, tlsHost, reqPath, streams, warmup, window, connectTO, int64(speedProbeBytes))
 }
 
 func speedProbePathViaTO(
@@ -81,6 +97,32 @@ func speedProbePathViaTO(
 	streams int,
 	warmup, window time.Duration,
 	connectTO time.Duration,
+) (int64, string) {
+	return speedProbePathViaTOWithLimit(ctx, open, tlsHost, reqPath, streams, warmup, window, connectTO, 0)
+}
+
+// speedProbePathViaTOLimited 为备用 URL 提供相同的 VPNGate 应用层读取上限，
+// 避免固定大小文件或其他测速路径绕过每流预算。
+func speedProbePathViaTOLimited(
+	ctx context.Context,
+	open speedProbeDialer,
+	tlsHost, reqPath string,
+	streams int,
+	warmup, window time.Duration,
+	connectTO time.Duration,
+	maxReadBytes int64,
+) (int64, string) {
+	return speedProbePathViaTOWithLimit(ctx, open, tlsHost, reqPath, streams, warmup, window, connectTO, maxReadBytes)
+}
+
+func speedProbePathViaTOWithLimit(
+	ctx context.Context,
+	open speedProbeDialer,
+	tlsHost, reqPath string,
+	streams int,
+	warmup, window time.Duration,
+	connectTO time.Duration,
+	maxReadBytes int64,
 ) (int64, string) {
 	if open == nil {
 		return 0, "没有拨号函数"
@@ -102,13 +144,13 @@ func speedProbePathViaTO(
 	defer cancel()
 
 	var (
-		total  atomic.Int64
-		live   atomic.Int32
-		done   atomic.Int32
-		mu     sync.Mutex
-		conns  []net.Conn
-		errs   []string
-		wg     sync.WaitGroup
+		total atomic.Int64
+		live  atomic.Int32
+		done  atomic.Int32
+		mu    sync.Mutex
+		conns []net.Conn
+		errs  []string
+		wg    sync.WaitGroup
 	)
 	addConn := func(c net.Conn) {
 		mu.Lock()
@@ -193,9 +235,10 @@ func speedProbePathViaTO(
 				return
 			}
 			live.Add(1)
+			body := speedProbeBodyReader(resp.Body, maxReadBytes)
 			buf := make([]byte, 32<<10)
 			for {
-				n, rerr := resp.Body.Read(buf)
+				n, rerr := body.Read(buf)
 				if n > 0 {
 					total.Add(int64(n))
 				}
@@ -300,6 +343,15 @@ func speedProbePathViaTO(
 		return 0, "预热后没有新数据"
 	}
 	return int64(med), ""
+}
+
+// speedProbeBodyReader 仅在明确传入正数时设置应用层读取上限；零值保留
+// 原共享测速的行为，读取到响应结束或测速窗口停止为止。
+func speedProbeBodyReader(body io.Reader, maxReadBytes int64) io.Reader {
+	if maxReadBytes > 0 {
+		return io.LimitReader(body, maxReadBytes)
+	}
+	return body
 }
 
 // medianRate 取中位数：对偶发的掉速/抖动免疫，比平均值更接近「稳态能跑多少」。

@@ -419,3 +419,40 @@ func TestSpeedProbeFallbackOnHTTP429(t *testing.T) {
 		t.Fatalf("备用测速路径应返回正带宽，got bps=%d note=%q", bpsOK, noteOK)
 	}
 }
+
+func TestSpeedProbeRequestAmountsStaySeparated(t *testing.T) {
+	paths := make(chan string, speedProbeStreams*2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths <- r.URL.RequestURI()
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	openPlain := func(dctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(dctx, "tcp", srv.Listener.Addr().String())
+	}
+	probeAndCheck := func(name string, probe func(context.Context, speedProbeDialer, string, int, time.Duration, time.Duration, time.Duration) (int64, string), want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if bps, _ := probe(ctx, openPlain, "", speedProbeStreams, 100*time.Millisecond, 200*time.Millisecond, time.Second); bps != 0 {
+			t.Fatalf("%s should receive HTTP 429, got %d B/s", name, bps)
+		}
+		for i := 0; i < speedProbeStreams; i++ {
+			select {
+			case got := <-paths:
+				if got != want {
+					t.Errorf("%s request path = %q, want %q", name, got, want)
+				}
+			case <-ctx.Done():
+				t.Fatalf("%s did not issue all %d requests", name, speedProbeStreams)
+			}
+		}
+	}
+
+	probeAndCheck("subscription shared probe", speedProbeViaTO,
+		fmt.Sprintf("/__down?bytes=%d", speedProbeDefaultBytes))
+	probeAndCheck("VPNGate limited probe", speedProbeViaTOLimited,
+		fmt.Sprintf("/__down?bytes=%d", speedProbeBytes))
+}

@@ -94,12 +94,12 @@ func TestEnrichClassify(t *testing.T) {
 			r:    ipAPIResult{Status: "success", ISP: "Some LLC", AS: "AS64500 Some LLC"},
 			want: "",
 		},
-			{
-				// 证据冲突时「家宽」标签的误判代价更大，明确判机房。
-				name: "机房与住宅冲突",
-				r:    ipAPIResult{Status: "success", ISP: "SoftBank", AS: "AS17676 SoftBank", Hosting: true},
-				want: "conflict",
-			},
+		{
+			// 证据冲突时「家宽」标签的误判代价更大，明确判机房。
+			name: "机房与住宅冲突",
+			r:    ipAPIResult{Status: "success", ISP: "SoftBank", AS: "AS17676 SoftBank", Hosting: true},
+			want: "conflict",
+		},
 	}
 	for _, c := range cases {
 		n := VPNGateNode{}

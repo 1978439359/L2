@@ -1,6 +1,11 @@
 package warp
 
 import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -69,5 +74,71 @@ func TestSingleStreamHelperStaysDeleted(t *testing.T) {
 	if regexp.MustCompile(`(?m)^func measureUnderlaySingleBps\(`).MatchString(src) {
 		t.Fatal("measureUnderlaySingleBps 又被加回来了：单流测速会把快协议误判成慢协议，" +
 			"导致每次连接都降级到 masque（见 psiphon.go 里 4877 vs 164 的对照）")
+	}
+}
+
+func TestVPNGateSpeedProbeHasPerStreamByteCap(t *testing.T) {
+	if speedProbeBytes != 4<<20 {
+		t.Fatalf("per-stream download cap = %d bytes, want 4 MiB", speedProbeBytes)
+	}
+	if got := speedProbeStreams * speedProbeBytes; got != 16<<20 {
+		t.Fatalf("per-node download cap = %d bytes, want 16 MiB", got)
+	}
+	if speedProbeDefaultBytes != 64<<20 {
+		t.Fatalf("shared probe request = %d bytes, want 64 MiB", speedProbeDefaultBytes)
+	}
+}
+
+func TestSpeedProbeReadLimitIsOptIn(t *testing.T) {
+	const payloadBytes = 8 << 20
+	payload := bytes.NewReader(make([]byte, payloadBytes))
+	got, err := io.ReadAll(speedProbeBodyReader(payload, 0))
+	if err != nil {
+		t.Fatalf("read unlimited shared probe body: %v", err)
+	}
+	if len(got) != payloadBytes {
+		t.Fatalf("shared probe read %d bytes, want %d", len(got), payloadBytes)
+	}
+
+	payload = bytes.NewReader(make([]byte, payloadBytes))
+	got, err = io.ReadAll(speedProbeBodyReader(payload, speedProbeBytes))
+	if err != nil {
+		t.Fatalf("read limited VPNGate probe body: %v", err)
+	}
+	if len(got) != speedProbeBytes {
+		t.Fatalf("VPNGate probe read %d bytes, want %d", len(got), speedProbeBytes)
+	}
+}
+
+// VPNGate 既可经 WARP 也可经订阅 SOCKS 前置，目标都是志愿节点。
+func TestVPNGateBothUnderlaysUseBoundedDownload(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "openvpn.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := map[string]bool{"ProbeOpenVPNSpeed": false, "ProbeOpenVPNSpeedViaSOCKS": false}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		if _, ok := wanted[fn.Name.Name]; !ok {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "measureThroughOpenVPN" {
+				wanted[fn.Name.Name] = true
+			}
+			return true
+		})
+	}
+	for name, found := range wanted {
+		if !found {
+			t.Errorf("%s must call the bounded VPNGate downloader", name)
+		}
 	}
 }

@@ -1378,7 +1378,8 @@ func ProbeOpenVPNSpeedViaSOCKS(
 			_ = client.Close()
 		}
 	}()
-	bps, stage := measureThroughOpenVPNOpts(client, push, budget, true)
+	// SOCKS 是前置通道，测速目标仍是 VPNGate 节点，必须同样限额。
+	bps, stage := measureThroughOpenVPN(client, push, budget)
 	closed = true
 	return probeResultForSpeed(elapsed, bps, stage)
 }
@@ -1497,15 +1498,11 @@ func measureThroughOpenVPNOpts(client *ovpn.Client, push *ovpn.PushReply, budget
 	if budget <= 0 {
 		budget = 10 * time.Second
 	}
-	// 等一个测速槽位。
-	//
-	// 这里**不能**只等 budget：8 个握手 worker 里只有 4 个能同时测速，其余 4 个
-	// 若 10 秒就放弃，界面会有一大半节点「速度未测」（用户明确不接受）。正常排队
-	// 最多 4×10=40 秒，所以给 45 秒的等待上限：足够排队，又不会把 worker 永久占住。
+	// 等测速槽位，但排队本身也不得超过用户设置的单节点超时。
 	select {
 	case probeSpeedSlots <- struct{}{}:
 		defer func() { <-probeSpeedSlots }()
-	case <-time.After(45 * time.Second):
+	case <-time.After(minDuration(45*time.Second, budget)):
 		return 0, "测速队列等待超时"
 	}
 
@@ -1531,45 +1528,68 @@ func measureThroughOpenVPNOpts(client *ovpn.Client, push *ovpn.PushReply, budget
 			ex.close()
 		})
 	}
-	timer := time.AfterFunc(budget+10*time.Second, forceClose)
+	timer := time.AfterFunc(budget, forceClose)
 	ex.startPump(context.Background())
 	defer func() {
 		timer.Stop()
 		forceClose()
 	}()
 
-	bps, note := measureThroughOpenVPNSpeed(stack, multiURL)
-	if bps > 0 {
-		return bps, ""
+	measurementStarted := time.Now()
+	if multiURL {
+		// 订阅节点恢复通用测速请求量以及慢速重测/备用 URL 回退；在剩余
+		// 节点预算内，最终再做一次轻量载荷验证。这里不能套 VPNGate 的志愿
+		// 节点流量上限。
+		bps, note := measureThroughOpenVPNSpeed(stack, true, budget-time.Since(measurementStarted))
+		if bps > 0 {
+			return bps, ""
+		}
+		if remaining := budget - time.Since(measurementStarted); remaining > 0 {
+			vctx, cancel := context.WithTimeout(context.Background(), minDuration(3500*time.Millisecond, remaining))
+			defer cancel()
+			if tinyBps := measureSmallTransferBps(vctx, stack); tinyBps > 0 {
+				return tinyBps, ""
+			}
+		}
+		return 0, note
 	}
-	// 最后再验证一次轻量数据通路：只有在真实转发数据时才返回正值，否则判不可用。
-	vctx, vcancel := context.WithTimeout(context.Background(), 3500*time.Millisecond)
-	defer vcancel()
-	if tinyBps := measureSmallTransferBps(vctx, stack); tinyBps > 0 {
-		return tinyBps, ""
-	}
-	return 0, note
+
+	// VPNGate 志愿节点只做一次有界采样，不进行额外下载重试或轻量下载。
+	// 每流 4 MiB 的请求量与应用层读取上限均由 probeDownloadBps 保证。
+	return probeDownloadBps(stack, minDuration(7500*time.Millisecond, budget-time.Since(measurementStarted)))
 }
 
-func measureThroughOpenVPNSpeed(stack *ipStack, multiURL bool) (int64, string) {
-	bps, note := probeDownloadBps(stack, 7500*time.Millisecond)
+func measureThroughOpenVPNSpeed(stack *ipStack, multiURL bool, budget time.Duration) (int64, string) {
+	started := time.Now()
+	remaining := func() time.Duration { return budget - time.Since(started) }
+	if budget <= 0 {
+		return 0, "测速超时"
+	}
+	primaryProbe := probeDownloadBps
+	if multiURL {
+		primaryProbe = probeDownloadBpsDefault
+	}
+	bps, note := primaryProbe(stack, minDuration(7500*time.Millisecond, remaining()))
 	if bps > 0 {
 		return bps, ""
 	}
-	if multiURL && shouldFallbackSpeedSource(note) {
-		if fbBps, fbNote := probeDownloadBpsFallback(stack, 8*time.Second); fbBps > 0 {
+	if multiURL && shouldFallbackSpeedSource(note) && remaining() > 0 {
+		if fbBps, fbNote := probeDownloadBpsFallback(stack, minDuration(8*time.Second, remaining())); fbBps > 0 {
 			return fbBps, ""
 		} else if fbNote != "" {
 			note = fbNote
 		}
 	}
-	if bps2, note2 := probeDownloadBpsSlow(stack, 6500*time.Millisecond); bps2 > 0 {
+	if remaining() <= 0 {
+		return 0, note
+	}
+	if bps2, note2 := probeDownloadBpsSlow(stack, minDuration(6500*time.Millisecond, remaining())); bps2 > 0 {
 		return bps2, ""
 	} else if note2 != "" {
 		note = note2
 	}
-	if multiURL {
-		if fbBps, fbNote := probeDownloadBpsFallback(stack, 8*time.Second); fbBps > 0 {
+	if multiURL && remaining() > 0 {
+		if fbBps, fbNote := probeDownloadBpsFallback(stack, minDuration(8*time.Second, remaining())); fbBps > 0 {
 			return fbBps, ""
 		} else if fbNote != "" {
 			note = fbNote
@@ -1584,7 +1604,7 @@ func shouldFallbackSpeedSource(note string) bool {
 
 // probeSpeedHost 是探测用的测速端点主机名（正式出口测速另有 speedURL）。
 //
-// 单条流下载多少由 speedprobe.go 的 speedProbeBytes 决定，这里不再写死 1 MiB：
+// 共享测速的请求量由 speedprobe.go 的默认量决定，这里不再写死 1 MiB：
 // 1 MiB 在 17 Mbps 的线路上 0.5 秒就读完，样本必然落在慢启动段里。
 const probeSpeedHost = "speed.cloudflare.com"
 
@@ -1660,6 +1680,16 @@ func lookupProbeSpeedIP() string {
 // 多流不是可选项：单流测出来只有节点真实能力的几十分之一（见 speedprobe.go 顶部
 // 的说明），用它排序会把「实测 17 Mbps 的家宽节点」判成 70 KB/s 的慢节点。
 func probeDownloadBps(stack *ipStack, budget time.Duration) (int64, string) {
+	return probeDownloadBpsWithLimit(stack, budget, true)
+}
+
+// probeDownloadBpsDefault 是订阅测速使用的通用请求量路径，不受 VPNGate
+// 志愿节点每流 4 MiB 限制；其余测速与慢速重试仍沿用默认 64 MiB 请求量。
+func probeDownloadBpsDefault(stack *ipStack, budget time.Duration) (int64, string) {
+	return probeDownloadBpsWithLimit(stack, budget, false)
+}
+
+func probeDownloadBpsWithLimit(stack *ipStack, budget time.Duration, volunteerLimit bool) (int64, string) {
 	if stack == nil || stack.tnet == nil {
 		return 0, "测速网络栈未就绪"
 	}
@@ -1679,6 +1709,10 @@ func probeDownloadBps(stack *ipStack, budget time.Duration) (int64, string) {
 			addr = net.JoinHostPort(ip, "443")
 		}
 		return stack.tnet.DialContext(dctx, "tcp", addr)
+	}
+	if volunteerLimit {
+		return speedProbeViaTOLimited(ctx, open, probeSpeedHost, speedProbeStreams,
+			600*time.Millisecond, 1500*time.Millisecond, 4500*time.Millisecond)
 	}
 	return speedProbeViaTO(ctx, open, probeSpeedHost, speedProbeStreams,
 		600*time.Millisecond, 1500*time.Millisecond, 4500*time.Millisecond)
@@ -1742,7 +1776,8 @@ func probeDownloadBpsFallback(stack *ipStack, budget time.Duration) (int64, stri
 			}
 			return stack.tnet.DialContext(dctx, "tcp", addr)
 		}
-		bps, note := speedProbePathViaTO(ctx, open, src.host, src.path, speedProbeStreams,
+		// 备用 URL 是固定 10 MiB 文件，使用单流，避免 4 条流重复下载放大流量。
+		bps, note := speedProbePathViaTO(ctx, open, src.host, src.path, 1,
 			600*time.Millisecond, 1500*time.Millisecond, 4500*time.Millisecond)
 		cancel()
 		if bps > 0 {

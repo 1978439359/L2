@@ -277,6 +277,7 @@ type vpnGateQualityRow struct {
 
 type vpnGateQualityFilter struct {
 	MinOfficialDownloadBps int64
+	MinMeasuredDownloadBps int64
 	MaxOfficialLatencyMS   int64
 	MaxOnlineUsers         int
 	MinSuccessRate         float64
@@ -332,6 +333,12 @@ func parseVPNGateQualityFilter(input string) (vpnGateQualityFilter, error) {
 				return f, fmt.Errorf("min_download 必须为非负字节/秒")
 			}
 			f.MinOfficialDownloadBps = n
+		case "min_measured_download":
+			n, e := parseInt()
+			if e != nil || n < 0 {
+				return f, fmt.Errorf("min_measured_download 必须为非负字节/秒")
+			}
+			f.MinMeasuredDownloadBps = n
 		case "max_latency":
 			n, e := parseInt()
 			if e != nil || n < 0 {
@@ -408,6 +415,9 @@ func buildVPNGateQualityRows(nodes []vpnGateNode, history map[string]vpnGateQual
 			continue
 		}
 		if f.MinOfficialDownloadBps > 0 && n.Speed < f.MinOfficialDownloadBps {
+			continue
+		}
+		if f.MinMeasuredDownloadBps > 0 && s.DownloadBps < f.MinMeasuredDownloadBps {
 			continue
 		}
 		if f.MaxOfficialLatencyMS > 0 && (n.PingMS <= 0 || int64(n.PingMS) > f.MaxOfficialLatencyMS) {
@@ -632,7 +642,7 @@ func vpnGateQualitySummary(nodes []vpnGateNode, history map[string]vpnGateQualit
 	fmt.Fprintf(&b, "VPN Gate %s排行榜 · 官方字段与本地实测分开标记\n", scope)
 	for _, m := range metrics {
 		fmt.Fprintf(&b, "\n%s\n", m.title)
-		rows := topVPNGateQuality(nodes, history, country, m.key, 5)
+		rows := topVPNGateQuality(nodes, history, country, m.key, 10)
 		if len(rows) == 0 {
 			b.WriteString("  暂无可排名数据\n")
 			continue

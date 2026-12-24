@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -87,11 +88,11 @@ func TestVPNGateQualityFilteringAndParser(t *testing.T) {
 	b := qualityTestNode("US", "2.2.2.2", 500_000, 500, 80, 0)
 	good := []vpnGateQualitySample{{OK: true, LatencyMS: 100, DownloadBps: 1 << 20}, {OK: true, LatencyMS: 110, DownloadBps: 1 << 20}, {OK: true, LatencyMS: 90, DownloadBps: 1 << 20}}
 	h := map[string]vpnGateQualityEntry{a.id(): {Samples: good}, b.id(): {Samples: good}}
-	f, err := parseVPNGateQualityFilter("country=jp;transport=TCP;ip_type=confirmed-residential;ip_status=corroborated;min_download=1000000;max_latency=200;max_users=30;min_success=90;min_stability=90")
+	f, err := parseVPNGateQualityFilter("country=jp;transport=TCP;ip_type=confirmed-residential;ip_status=corroborated;min_download=1000000;min_measured_download=1000000;max_latency=200;max_users=30;min_success=90;min_stability=90")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Country != "JP" || f.Transport != "tcp" || f.IPType != "confirmed-residential" || f.IPStatus != "corroborated" {
+	if f.Country != "JP" || f.Transport != "tcp" || f.IPType != "confirmed-residential" || f.IPStatus != "corroborated" || f.MinMeasuredDownloadBps != 1_000_000 {
 		t.Fatalf("parser normalization: %+v", f)
 	}
 	a.Class, a.ClassV, a.IPQualityStatus = classResidential, classifierGen, "corroborated"
@@ -99,6 +100,10 @@ func TestVPNGateQualityFilteringAndParser(t *testing.T) {
 	rows := buildVPNGateQualityRows([]vpnGateNode{a, b}, h, f)
 	if len(rows) != 1 || rows[0].Node.id() != a.id() {
 		t.Fatalf("filter mismatch: %+v", rows)
+	}
+	f.MinMeasuredDownloadBps = 1_100_000
+	if rows := buildVPNGateQualityRows([]vpnGateNode{a, b}, h, f); len(rows) != 0 {
+		t.Fatalf("measured download threshold should exclude slower local samples: %+v", rows)
 	}
 	if _, err := parseVPNGateQualityFilter("ip_type=bogus"); err == nil {
 		t.Fatal("unknown IP category accepted")
@@ -170,6 +175,34 @@ func TestVPNGateQualityNineRankingsAndInsufficientComposite(t *testing.T) {
 	rows := buildVPNGateQualityRows([]vpnGateNode{n}, hist, vpnGateQualityFilter{})
 	if rows[0].Stats.ScoreKnown || len(topVPNGateQuality([]vpnGateNode{n}, hist, "", qualityByComposite, 5)) != 0 {
 		t.Fatal("missing official load denominator must not earn a score")
+	}
+}
+
+func TestVPNGateQualitySummaryShowsTenRowsPerRanking(t *testing.T) {
+	metrics := []vpnGateQualityMetric{qualityByMeasuredDownload, qualityByOfficialUptime, qualityByOfficialScore, qualityBySessions, qualityByLatency, qualityBySuccess, qualityByStability, qualityByOnlineLoad, qualityByComposite}
+	nodes := make([]vpnGateNode, 12)
+	history := make(map[string]vpnGateQualityEntry, len(nodes))
+	for i := range nodes {
+		n := qualityTestNode("JP", fmt.Sprintf("192.0.2.%d", i+1), int64(i+1), i+1, i+1, i+1)
+		n.UptimeSeconds = int64(i + 1)
+		nodes[i] = n
+		history[n.id()] = vpnGateQualityEntry{Samples: []vpnGateQualitySample{
+			{OK: true, LatencyMS: int64(i + 1), DownloadBps: int64(i+1) * 1024},
+			{OK: true, LatencyMS: int64(i + 1), DownloadBps: int64(i+1) * 1024},
+			{OK: true, LatencyMS: int64(i + 1), DownloadBps: int64(i+1) * 1024},
+		}}
+	}
+	for _, metric := range metrics {
+		if got := topVPNGateQuality(nodes, history, "", metric, 10); len(got) != 10 {
+			t.Fatalf("metric %s should return ten ranked rows, got %d", metric, len(got))
+		}
+	}
+	summary := vpnGateQualitySummary(nodes, history, "")
+	if got := strings.Count(summary, "  10."); got != len(metrics) {
+		t.Fatalf("summary should render row 10 once per ranking (%d), got %d", len(metrics), got)
+	}
+	if strings.Contains(summary, "  11.") {
+		t.Fatal("summary should cap each ranking at TOP10")
 	}
 }
 

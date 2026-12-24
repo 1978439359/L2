@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lxn/win"
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/lxn/walk"
@@ -279,9 +280,8 @@ func (u *natUI) confirm(title, question string) bool {
 	return dlg.Run() == walk.DlgCmdOK
 }
 
-// infoDialog is the app's one-button notice: a headline, a few short lines and
-// a single acknowledgement. Lines are kept short on purpose — walk labels do
-// not wrap, so a long paragraph would be clipped rather than reflowed.
+// infoDialog is the app's one-button notice: a headline, scrollable details and
+// a single acknowledgement.
 func (u *natUI) infoDialog(title, headline string, lines []string) {
 	dlg, err := walk.NewDialogWithFixedSize(u.mw)
 	if err != nil {
@@ -317,16 +317,14 @@ func (u *natUI) infoDialog(title, headline string, lines []string) {
 			_ = lbl.SetMinMaxSize(walk.Size{Width: 460}, walk.Size{Width: 460})
 		}
 	}
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		if lbl, lerr := walk.NewLabel(dlg); lerr == nil {
-			_ = lbl.SetText(line)
-			_ = lbl.SetMinMaxSize(walk.Size{Width: 460}, walk.Size{Width: 460})
-			lbl.SetTextColor(rx(96, 104, 120))
-		}
+	details, err := walk.NewTextEditWithStyle(dlg, win.WS_VSCROLL|win.ES_AUTOVSCROLL)
+	if err != nil {
+		return
 	}
+	_ = details.SetReadOnly(true)
+	_ = details.SetText(strings.Join(lines, "\r\n"))
+	details.SetTextColor(rx(96, 104, 120))
+	_ = details.SetMinMaxSize(walk.Size{Width: 460, Height: 380}, walk.Size{Width: 460, Height: 380})
 
 	row, err := walk.NewComposite(dlg)
 	if err != nil {

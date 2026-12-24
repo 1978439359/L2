@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lxn/walk"
+	"github.com/lxn/win"
 
 	"github.com/xhwarp/warp-client/internal/ipcheck"
 )
@@ -775,8 +776,8 @@ func (u *natUI) showVPNGateQuality() {
 }
 
 func (u *natUI) editVPNGateQualityFilter() {
-	current := fmt.Sprintf("country=%s;transport=%s;ip_type=%s;ip_status=%s;min_download=%d;max_latency=%d;max_users=%d;min_success=%.0f;min_stability=%.0f", u.m.vpnQualityFilter.Country, u.m.vpnQualityFilter.Transport, u.m.vpnQualityFilter.IPType, u.m.vpnQualityFilter.IPStatus, u.m.vpnQualityFilter.MinOfficialDownloadBps, u.m.vpnQualityFilter.MaxOfficialLatencyMS, u.m.vpnQualityFilter.MaxOnlineUsers, u.m.vpnQualityFilter.MinSuccessRate, u.m.vpnQualityFilter.MinStability)
-	value, ok := u.promptText(tr("VPN Gate 本地筛选"), tr("分号分隔；country、transport=tcp/udp、ip_type=confirmed-residential/suspected-residential/datacenter/proxy-flagged/conflict/single-source/unknown、ip_status=corroborated/conflict/single-source/unknown、min_download=官方 B/s、max_latency=官方 ms、max_users=官方人、min_success/min_stability=本地 %；空值或 0 不限制"), current)
+	current := fmt.Sprintf("country=%s;transport=%s;ip_type=%s;ip_status=%s;min_download=%d;min_measured_download=%d;max_latency=%d;max_users=%d;min_success=%.0f;min_stability=%.0f", u.m.vpnQualityFilter.Country, u.m.vpnQualityFilter.Transport, u.m.vpnQualityFilter.IPType, u.m.vpnQualityFilter.IPStatus, u.m.vpnQualityFilter.MinOfficialDownloadBps, u.m.vpnQualityFilter.MinMeasuredDownloadBps, u.m.vpnQualityFilter.MaxOfficialLatencyMS, u.m.vpnQualityFilter.MaxOnlineUsers, u.m.vpnQualityFilter.MinSuccessRate, u.m.vpnQualityFilter.MinStability)
+	value, ok := u.promptText(tr("VPN Gate 本地筛选"), tr("分号分隔；country、transport=tcp/udp、ip_type=confirmed-residential/suspected-residential/datacenter/proxy-flagged/conflict/single-source/unknown、ip_status=corroborated/conflict/single-source/unknown、min_download=官方 B/s、min_measured_download=本地实测 B/s、max_latency=官方 ms、max_users=官方人、min_success/min_stability=本地 %；空值或 0 不限制"), current)
 	if !ok {
 		return
 	}
@@ -796,7 +797,7 @@ func (u *natUI) exportVPNGateQuality() {
 		u.addLog(tr("筛选后没有可导出的节点"), true)
 		return
 	}
-	dlg := walk.FileDialog{Title: tr("导出 VPN Gate 质量数据"), Filter: "CSV (*.csv)|*.csv|Text (*.txt)|*.txt|JSON (*.json)|*.json", FilePath: "vpngate-quality-" + time.Now().Format("20060102-150405") + ".csv"}
+	dlg := walk.FileDialog{Title: tr("导出 VPN Gate 质量数据"), Filter: "CSV (*.csv)|*.csv|Text (*.txt)|*.txt|JSON (*.json)|*.json", FilePath: "vpngate-quality-" + time.Now().Format("20060102-150405") + ".csv", DefaultExt: "csv", Flags: win.OFN_OVERWRITEPROMPT}
 	ok, err := dlg.ShowSave(u.mw)
 	if err != nil {
 		u.addLog(tr("导出失败")+": "+err.Error(), true)

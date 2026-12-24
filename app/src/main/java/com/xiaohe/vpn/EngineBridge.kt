@@ -425,6 +425,25 @@ object EngineBridge {
         buildList {
             for (i in 0 until arr.length()) {
                 val n = arr.optJSONObject(i) ?: continue
+                val cachedClass = n.optString("class", "unknown")
+                val cachedClassSource = n.optString("classSource")
+                val cachedClassEvidence = n.optString("classEvidence")
+                val isDoubleSourceVerified = cachedClassEvidence == "verified" &&
+                    cachedClassSource == "ip-api+ipwho.is"
+                // Old persisted nodes may claim residential from only one lookup source.
+                // Never let that legacy label survive as a confirmed IP classification.
+                val safeClass = when {
+                    cachedClass == "imported" -> "imported"
+                    cachedClass == "datacenter" && cachedClassSource == "host" -> "datacenter"
+                    isDoubleSourceVerified && cachedClass in setOf("residential", "datacenter") -> cachedClass
+                    else -> "unknown"
+                }
+                val safeClassSource = if (safeClass == cachedClass) cachedClassSource else "pending"
+                val safeClassEvidence = if (safeClass == cachedClass) {
+                    cachedClassEvidence.ifBlank { "pending" }
+                } else {
+                    "cache-unverified"
+                }
                 add(
                     VpnGateNode(
                         id = n.optString("id"),
@@ -437,9 +456,31 @@ object EngineBridge {
                         operator = n.optString("operator"),
                         pingMs = n.optInt("pingMS"),
                         speedBps = n.optInt("speedBps"),
+                        officialScore = n.optInt("officialScore"),
+                        officialUptimeSeconds = n.optLong("officialUptimeSeconds"),
+                        sessions = n.optInt("sessions"),
+                        totalUsers = n.optInt("totalUsers"),
+                        totalTraffic = n.optLong("totalTraffic"),
                         latencyMs = n.optInt("latencyMS"),
-                        cls = n.optString("class", "unknown"),
-                        classSource = n.optString("classSource"),
+                        cls = safeClass,
+                        classSource = safeClassSource,
+                        ipApiSeen = n.optBoolean("ipApiSeen"),
+                        ipWhoSeen = n.optBoolean("ipWhoSeen"),
+                        ipApiVerdict = n.optString("ipApiVerdict"),
+                        ipWhoVerdict = n.optString("ipWhoVerdict"),
+                        classEvidence = safeClassEvidence,
+                        ipApiIsp = n.optString("ipApiIsp"),
+                        ipApiAs = n.optString("ipApiAs"),
+                        ipApiHosting = n.optBoolean("ipApiHosting"),
+                        ipApiProxy = n.optBoolean("ipApiProxy"),
+                        ipApiMobile = n.optBoolean("ipApiMobile"),
+                        ipWhoIsp = n.optString("ipWhoIsp"),
+                        ipWhoAsn = n.optInt("ipWhoAsn"),
+                        ipWhoType = n.optString("ipWhoType"),
+                        ipWhoHosting = n.optBoolean("ipWhoHosting"),
+                        ipWhoVpn = n.optBoolean("ipWhoVpn"),
+                        ipWhoProxy = n.optBoolean("ipWhoProxy"),
+                        ipWhoTor = n.optBoolean("ipWhoTor"),
                         shared = n.optBoolean("shared"),
                         isp = n.optString("isp"),
                         asn = n.optString("as"),
@@ -789,6 +830,10 @@ object EngineBridge {
             subMode,
             toPersist.map { it.id to NodeProbeStore.Probe(it.ms, it.ok, it.bps, now) },
         )
+        NodeQualityStore.recordAll(
+            context, subMode,
+            toPersist.map { it.id to NodeQualityStore.Sample(now, it.ok, it.ms.coerceAtLeast(0), it.bps.coerceAtLeast(0)) },
+        )
         val ok = out.count { it.ok }
         // 「能握手」和「测到速度」分开报：用户要的是「速度 · 延迟」，
         // 只有握手没有速度的节点在界面上属于失败态，日志里也要能一眼看出来。
@@ -865,6 +910,9 @@ object EngineBridge {
             if (res.ok || !res.upstream) {
                 NodeProbeStore.rememberAll(context, subMode,
                     listOf(res.id to NodeProbeStore.Probe(res.ms, res.ok, res.bps, System.currentTimeMillis())))
+                NodeQualityStore.record(context, res.id, NodeQualityStore.Sample(
+                    System.currentTimeMillis(), res.ok, res.ms.coerceAtLeast(0), res.bps.coerceAtLeast(0),
+                ), subMode)
             }
             res
         }.getOrNull()
@@ -1097,10 +1145,34 @@ data class VpnGateNode(
     val country: String,
     val operator: String,
     val pingMs: Int,
+    /** Official Speed is API bits/second (lowercase b); measured throughput is byte/second. */
     val speedBps: Int,
+    /** Official VPN Gate self-reported fields; never considered measured data. */
+    val officialScore: Int = 0,
+    val officialUptimeSeconds: Long = 0L,
+    val sessions: Int = 0,
+    val totalUsers: Int = 0,
+    val totalTraffic: Long = 0L,
     val latencyMs: Int,
     val cls: String,
     val classSource: String,
+    val ipApiSeen: Boolean = false,
+    val ipWhoSeen: Boolean = false,
+    val ipApiVerdict: String = "",
+    val ipWhoVerdict: String = "",
+    val classEvidence: String = "pending",
+    val ipApiIsp: String = "",
+    val ipApiAs: String = "",
+    val ipApiHosting: Boolean = false,
+    val ipApiProxy: Boolean = false,
+    val ipApiMobile: Boolean = false,
+    val ipWhoIsp: String = "",
+    val ipWhoAsn: Int = 0,
+    val ipWhoType: String = "",
+    val ipWhoHosting: Boolean = false,
+    val ipWhoVpn: Boolean = false,
+    val ipWhoProxy: Boolean = false,
+    val ipWhoTor: Boolean = false,
     val shared: Boolean,
     val isp: String,
     val asn: String,
@@ -1137,22 +1209,21 @@ data class VpnGateNode(
     val measuredText: String get() = if (measuredBps > 0) NodeSpeedStore.text(measuredBps) else "未测"
     val classLabel: String get() = tierLabel(tier)
 
-    /** L：严格三档家宽分级（confirmed / suspected / non），见 [residentialTier]。 */
+    /** L：严格区分双源确认、单源疑似与待验证，见 [residentialTier]。 */
     val tier: String get() = residentialTier(cls, classSource, shared)
 }
 
 /**
- * L：严格三档。
- *  - **确认家宽**：引擎判为 residential，且依据是数据源的**强证据**（ip-api 的消费级运营商品牌 /
- *    移动网络，或 ipwho 的 type=isp），并且没有被标成代理/共享。
- *  - **疑似家宽**：判为 residential 但只有启发式依据（ASN 不在机房名单之类：`*+heur`、`heur`），
- *    或者有强证据却被数据源标成 proxy/共享代理。
- *  - **非家宽**：机房、VPN Gate 自家中继、以及**没有任何证据**的未知 —— 未知不当家宽。
+ * L：严格区分来源可信度。
+ *  - **确认家宽**：ip-api 与 ipwho.is 有明确且一致的 residential 证据，且没有共享代理标记。
+ *  - **疑似家宽**：旧缓存中只有单源标签；刷新流程新结果会交叉验证，不会落成此标签。
+ *  - **待验证**：未知、单源响应、冲突或无类型证据。
  */
 fun residentialTier(cls: String, classSource: String, shared: Boolean): String = when {
-    cls == "residential" && !shared && (classSource == "ipapi" || classSource == "ipwho") -> "confirmed"
+    cls == "residential" && !shared && classSource == "ip-api+ipwho.is" -> "confirmed"
     cls == "residential" -> "suspected"
     cls == "imported" -> "imported"
+    cls == "unknown" || cls.isBlank() -> "unknown"
     else -> "non"
 }
 
@@ -1160,6 +1231,7 @@ fun tierLabel(tier: String): String = when (tier) {
     "confirmed" -> "确认家宽"
     "suspected" -> "疑似家宽"
     "imported" -> "导入"
+    "unknown" -> "待验证"
     else -> "非家宽"
 }
 

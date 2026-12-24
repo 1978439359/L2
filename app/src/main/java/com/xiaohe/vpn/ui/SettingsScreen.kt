@@ -1338,8 +1338,9 @@ private fun OpenVpnNodeSheet(
     }
     val ranked = remember(filteredRanked) { filteredRanked.take(10) }
     val canBatchDownload = !probing && !refreshing && ranked.isNotEmpty()
-    val groups = remember(ranked) {
-        ranked.groupBy { it.cc }.entries.sortedBy { e ->
+    val browseNodes = remember(filteredNodes) { filteredNodes.sortedWith(vpnGateNodeOrder) }
+    val groups = remember(browseNodes) {
+        browseNodes.groupBy { it.cc }.entries.sortedBy { e ->
             e.value.filter { it.hasProbe && it.handshakeOk && it.probeBps > 0 }.minOfOrNull { it.handshakeMs }
                 ?: (999_999 + e.value.minOf { it.displayLatencyMs.takeIf { l -> l > 0 } ?: 999_999 })
         }
@@ -1413,7 +1414,7 @@ private fun OpenVpnNodeSheet(
                 modifier = Modifier.padding(bottom = 6.dp),
             )
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { globalTopTen = !globalTopTen }) { Text(if (globalTopTen) "全球 TOP10" else "国家 TOP10") }
+                TextButton(onClick = { globalTopTen = !globalTopTen }) { Text(if (globalTopTen) "全球范围" else "国家范围") }
                 TextButton(onClick = {
                     val countries = nodes.map { it.cc }.distinct().sorted()
                     if (countries.isNotEmpty()) rankCountry = countries[(countries.indexOf(currentCc).coerceAtLeast(0) + 1) % countries.size]
@@ -1519,14 +1520,22 @@ private fun OpenVpnNodeSheet(
                             onClick = onPickAuto,
                         )
                     }
-                    if (ranked.isEmpty()) {
+                    item(key = "ranking-header") {
+                        RowDivider()
+                        Text(
+                            "排行榜 · ${qualityMetricLabel(qualityMetric)} · 前 ${ranked.size} 名",
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (ranked.isEmpty() && filteredNodes.isNotEmpty()) {
                         item(key = "empty-filter-result") {
                             Text(
                                 when {
-                                    nodes.isEmpty() -> "暂无节点，请点右上角刷新"
-                                    qualityMetric == NodeQualityStore.Metric.LOWEST_LOAD && filteredNodes.isNotEmpty() -> "在线负载未知：VPNGate 未提供节点并发容量，无法排行；已保留筛选结果用于导出"
-                                    qualityMetric == NodeQualityStore.Metric.QUALITY && filteredNodes.isNotEmpty() -> "综合质量数据不足：缺少在线负载，无法计算或排序；已保留筛选结果用于导出"
-                                    else -> "没有符合当前筛选条件的节点"
+                                    qualityMetric == NodeQualityStore.Metric.LOWEST_LOAD -> "在线负载未知：VPNGate 未提供节点并发容量，无法排行"
+                                    qualityMetric == NodeQualityStore.Metric.QUALITY -> "综合质量未知：缺少在线负载，无法计算或排序"
+                                    else -> "当前范围没有具备该项真实数据的节点"
                                 },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                                 style = MaterialTheme.typography.bodySmall,
@@ -1534,10 +1543,10 @@ private fun OpenVpnNodeSheet(
                             )
                         }
                     }
-                    if (globalTopTen) {
-                        items(ranked, key = { it.id }) { n ->
+                    if (ranked.isNotEmpty()) {
+                        items(ranked, key = { "rank_${it.id}" }) { n ->
                             OpenVpnNodeRow(
-                                slot = "#${(ranked.indexOf(n) + 1).toString().padStart(2, '0')} · ${slotOf(nodes, n)}",
+                                slot = "#${(ranked.indexOf(n) + 1).toString().padStart(2, '0')} · ${rankValueLabel(n, qualityMetric, histories[n.id].orEmpty())}",
                                 n = n,
                                 lang = lang,
                                 selected = n.id == selectedNodeId,
@@ -1566,7 +1575,27 @@ private fun OpenVpnNodeSheet(
                                 }) { Text("复制节点") }
                             }
                         }
-                    } else groups.forEach { (cc, list) ->
+                    }
+                    item(key = "browse-header") {
+                        RowDivider()
+                        Text(
+                            "当前筛选范围全部节点 · ${browseNodes.size}",
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (filteredNodes.isEmpty()) {
+                        item(key = "empty-browse-result") {
+                            Text(
+                                "没有符合当前筛选条件的节点",
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    groups.forEach { (cc, list) ->
                         val open = expanded == cc
                         item(key = "hdr_$cc") {
                             RowDivider()
@@ -1647,7 +1676,7 @@ private fun OpenVpnNodeSheet(
                                 slots[cls] = next
                                 n to ("$cc${classTagOf(cls)}" + next.toString().padStart(2, '0'))
                             }
-                            items(numbered, key = { it.first.id }) { (n, slot) ->
+                            items(numbered, key = { "node_${it.first.id}" }) { (n, slot) ->
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1868,6 +1897,31 @@ private fun qualityMetricLabel(metric: NodeQualityStore.Metric): String = when (
     NodeQualityStore.Metric.SUCCESS_RATE -> "实测握手成功率"
     NodeQualityStore.Metric.STABILITY -> "实测稳定性"
     NodeQualityStore.Metric.LOWEST_LOAD -> "在线负载（未知）"
+}
+
+private fun rankValueLabel(
+    node: VpnGateNode,
+    metric: NodeQualityStore.Metric,
+    history: List<NodeQualityStore.Sample>,
+): String {
+    val stats = NodeQualityStore.stats(node, history)
+    return when (metric) {
+        NodeQualityStore.Metric.QUALITY -> "质量 ${stats.quality ?: "未知"}"
+        NodeQualityStore.Metric.FEWEST_USERS -> "${node.sessions} sessions"
+        NodeQualityStore.Metric.FASTEST_DOWNLOAD -> history
+            .filter { it.success && it.downloadBps > 0 }
+            .maxOfOrNull { it.downloadBps }
+            ?.let { NodeSpeedStore.text(it) } ?: "未知"
+        NodeQualityStore.Metric.LOWEST_LATENCY -> history
+            .filter { it.success && it.handshakeMs > 0 }
+            .minOfOrNull { it.handshakeMs }
+            ?.let { "${it}ms" } ?: "未知"
+        NodeQualityStore.Metric.UPTIME -> "${node.officialUptimeSeconds}s"
+        NodeQualityStore.Metric.OFFICIAL_SCORE -> "Score ${node.officialScore}"
+        NodeQualityStore.Metric.SUCCESS_RATE -> "成功率 ${stats.successPercent ?: "未知"}%"
+        NodeQualityStore.Metric.STABILITY -> "稳定性 ${stats.stabilityPercent ?: "未知"}%"
+        NodeQualityStore.Metric.LOWEST_LOAD -> "未知"
+    }
 }
 
 private fun openvpnSummary(
